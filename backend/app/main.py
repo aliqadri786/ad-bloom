@@ -832,7 +832,7 @@ def run_ad_generation_pipeline(
         studio_photo = None
         if not effective_interactive:
             studio_photo = make_studio_photo(
-                str(primary_path), template_key, output_width, output_height, raw_description,
+                [str(path) for path in original_paths], template_key, output_width, output_height, raw_description,
                 pricing=pricing,
                 headline=str(copy_data.get("headline") or ""),
                 brand=brand_name.strip(),

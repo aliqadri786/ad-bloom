@@ -3,7 +3,7 @@ import base64
 import io
 import logging
 import os
-from typing import Optional
+from typing import List, Optional
 
 import requests
 from PIL import Image, ImageDraw, ImageOps
@@ -19,7 +19,7 @@ STYLE_PROMPTS = {
     "minimalist": "Minimalist: one plain light backdrop, high-key soft light, large negative space, restrained palette.",
     "ecommerce": "E-commerce marketplace main image: products clear and large on a clean white background, even catalog lighting.",
     "bold_promo": "Sale promotion: one bold saturated solid backdrop with strong contrast, punchy light.",
-    "seasonal": "Seasonal festive: warm celebratory backdrop colours with soft glowing bokeh light.",
+    "seasonal": "Seasonal festive: warm celebratory backdrop colours with soft glowing light, no ornaments or decorations.",
     "social": "Social media post: vivid modern gradient backdrop, bright playful light.",
     "lifestyle": "Lifestyle: products resting on a natural everyday surface in warm window light, softly blurred surroundings.",
 }
@@ -31,6 +31,7 @@ BANDS = {
     "seasonal": ((20, 70, 50), (255, 248, 230), (240, 190, 80), 0.18),
     "luxury": ((14, 12, 10), (212, 175, 95), (212, 175, 95), 0.12),
 }
+UNDERSIDE_HINTS = ("bottom", "underside", "teeth", "back side")
 SINGLE_HINTS = ("single", "one at a time", "one piece", "not a pack", "not selling a pack")
 
 
@@ -73,7 +74,7 @@ def _draw_band(canvas, rows, top, text_colour, accent):
 
 
 def make_studio_photo(
-    source_path: str,
+    source_paths: List[str],
     style: str,
     width: int,
     height: int,
@@ -106,17 +107,28 @@ def make_studio_photo(
     )
     rows = _band_lines(style, pricing or {}, headline, brand) if style in BANDS else []
     photo_height = height - int(height * BANDS[style][3]) if rows else height
-    try:
-        with Image.open(source_path) as source:
-            reference = source.convert("RGB")
-        # Pad to the output shape first, so a wider or taller frame never crops a product away.
-        border = reference.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
-        reference = ImageOps.pad(
-            reference, (max(width, 1), max(photo_height, 1)), Image.Resampling.LANCZOS, color=border
+    if len(source_paths) > 1:
+        prompt += (
+            " Input image 0 decides which products appear. The other input images are extra angles of the same "
+            "products: copy the underside, teeth, spring and other construction exactly from them, without adding items."
         )
-        reference.thumbnail((511, 511))  # the model rejects larger reference images
-        buffer = io.BytesIO()
-        reference.save(buffer, "JPEG", quality=95)
+    if any(hint in (description or "").lower() for hint in UNDERSIDE_HINTS):
+        prompt += " Turn the products so the underside and teeth are clearly visible, built exactly as in the input photos."
+    try:
+        references = {}
+        for index, path in enumerate(source_paths[:4]):  # the model accepts up to four
+            with Image.open(path) as source:
+                reference = source.convert("RGB")
+            if index == 0:
+                # Pad to the output shape, so a wider or taller frame never crops a product away.
+                border = reference.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+                reference = ImageOps.pad(
+                    reference, (max(width, 1), max(photo_height, 1)), Image.Resampling.LANCZOS, color=border
+                )
+            reference.thumbnail((511, 511))  # the model rejects larger reference images
+            buffer = io.BytesIO()
+            reference.save(buffer, "JPEG", quality=95)
+            references[f"input_image_{index}"] = (f"{index}.jpg", buffer.getvalue(), "image/jpeg")
 
         scale = min(1.0, 1024 / max(width, photo_height))
         response = requests.post(
@@ -127,7 +139,7 @@ def make_studio_photo(
                 "width": str(int(width * scale) // 16 * 16),
                 "height": str(int(photo_height * scale) // 16 * 16),
             },
-            files={"input_image_0": ("source.jpg", buffer.getvalue(), "image/jpeg")},
+            files=references,
             timeout=180,
         )
         response.raise_for_status()
