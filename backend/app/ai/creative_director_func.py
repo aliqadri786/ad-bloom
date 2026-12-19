@@ -198,19 +198,19 @@ def _determine_composition(
 
     # Style-specific composition guidelines
     if style == "luxury":
-        return "product slightly off-center, rule of thirds, with subtle reflection"
+        return "product presented as the premium hero in a cinematic editorial composition, rule-of-thirds or symmetrical negative space"
     if style == "premium_studio":
-        return "product centered on padded pedestal, symmetrical lighting"
+        return "product hero centered in a magazine-quality controlled studio set, balanced architecture and precise soft lighting"
     if style == "minimalist":
-        return "product centered on clean whitespace, generous padding"
+        return "product centered or naturally grounded in clean whitespace, generous negative space and one quiet surface"
     if style == "ecommerce":
-        return "product centered on info card, clear product isolation"
+        return "product centered in catalog-clean isolation with a calm lower or left area for price and offer copy"
     if style == "bold_promo":
-        return "product centered with discount badge, dynamic angle"
+        return "product framed by a high-energy sale composition, dynamic angle and generous calm area for a discount badge"
     if style == "seasonal":
-        return "product centered with subtle seasonal accents"
+        return "product centered in a tasteful seasonal setting with coordinated accents kept outside the hero area"
     if style == "social":
-        return "product centered with gradient background, dynamic composition"
+        return "product as a vivid central focal point with modern social-media depth and clear copy space"
     if style == "lifestyle":
         return "product in natural environment, slightly off-center, grounded composition"
 

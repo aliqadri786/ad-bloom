@@ -26,7 +26,9 @@ def refine_cutout(
     if num > 1:
         sizes = ndi.sum(mask, labeled, range(1, num + 1))
         max_size = float(sizes.max())
-        keep_threshold = max(24.0, max_size * 0.006)
+        # Retain the full product set, but remove small disconnected objects
+        # such as USB devices, tabletop debris and loose background fragments.
+        keep_threshold = max(48.0, max_size * 0.025)
         keep_ids = np.where(sizes >= keep_threshold)[0] + 1
         keep = np.isin(labeled, keep_ids)
         keep = ndi.binary_dilation(keep, iterations=2)

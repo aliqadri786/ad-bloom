@@ -37,7 +37,7 @@ STYLE_PERSONALITIES = {
     "premium_studio": {
         "mood": "clean and magazine-quality",
         "palette": ["f5f0e8", "c9a45c", "2c3e50"],
-        "composition": "product centered on padded pedestal, symmetrical",
+        "composition": "product hero centered in a style-specific commercial composition with negative space",
         "typography": "magazine-style serif headline, clean body",
         "key_elements": ["warm wood pedestal", "soft studio lighting"],
     },

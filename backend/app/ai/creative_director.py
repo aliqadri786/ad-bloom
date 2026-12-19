@@ -96,6 +96,12 @@ class AdvertisingStrategy(BaseModel):
         ..., description="What the AI is confident about and what remains uncertain"
     )
 
+    @validator("confidence_and_uncertainties", pre=True)
+    def normalize_confidence_and_uncertainties(cls, v):
+        if isinstance(v, (list, tuple)):
+            return "; ".join(str(item).strip() for item in v if str(item).strip())
+        return v
+
 
 class CreativeBrief(BaseModel):
     """Complete creative brief from the AI Creative Director."""

@@ -21,9 +21,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Pre-download rembg model so startup and inference are instant
+# Pre-download rembg models so startup and inference are instant
 RUN mkdir -p /code/.u2net && \
-    python -c "from rembg import new_session; new_session('u2netp')"
+    python -c "from rembg import new_session; new_session('isnet-general-use'); new_session('u2net')"
 
 # Create directory for static outputs
 RUN mkdir -p /code/static/outputs

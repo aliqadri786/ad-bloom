@@ -15,7 +15,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
-from rembg import new_session, remove
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -33,17 +32,23 @@ from .ai.services import (
     generate_ad_copy,
     generate_lifestyle_image,
 )
+from .compose import render_ad
+from .cutout import get_session, remove_background, select_single_hero_cutout
 from .identity import resolve_product_identity, sanitize_copy_identity
 from .imaging import enhance_product_cutout, refine_cutout
+from .llm import (
+    STYLE_ALIASES,
+    build_interaction_scene_prompt,
+    build_studio_backdrop_prompt,
+    generate_background_image,
+    generate_background_image_with_warnings,
+    generate_style_fallback_background,
+    normalize_style_key,
+)
 from .offers import build_pricing, parse_price
 from .preprocess import preprocess_image
-from .templates import (
-    TEMPLATE_ALIASES,
-    TEMPLATE_DEFINITIONS,
-    TEMPLATE_KEYS,
-    normalize_template_key,
-    render_ad,
-)
+from .studio_photo import make_studio_photo
+from .templates import TEMPLATE_ALIASES, TEMPLATE_DEFINITIONS, TEMPLATE_KEYS
 from .validation import validate_export_image, validate_rendered_ad
 
 logging.basicConfig(level=logging.INFO)
@@ -80,8 +85,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
-REMBG_MODEL = os.getenv("REMBG_MODEL", "u2netp")
-REMBG_SESSION = new_session(REMBG_MODEL)
+REMBG_MODEL = os.getenv("REMBG_MODEL", "isnet-general-use")
+REMBG_SESSION = get_session(REMBG_MODEL)
 
 MAX_PRODUCT_IMAGES = 4
 MAX_REFERENCE_IMAGES = 4
@@ -92,7 +97,7 @@ MAX_JOBS = int(os.getenv("MAX_JOBS", "200"))
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 LANGUAGES = {"en", "ur", "bilingual"}
-VALID_STYLE_INPUTS = set(TEMPLATE_KEYS) | set(TEMPLATE_ALIASES.keys())
+VALID_STYLE_INPUTS = set(TEMPLATE_KEYS) | set(TEMPLATE_ALIASES.keys()) | set(STYLE_ALIASES.keys())
 PRODUCT_POSITIONS = {"auto", "center", "top", "bottom", "left", "right"}
 
 PLATFORM_SPECS: Dict[str, Tuple[int, int, str]] = {
@@ -160,6 +165,9 @@ class JobStatusResponse(BaseModel):
     high_res_url: Optional[str] = None
     high_res_jpeg_url: Optional[str] = None
     lifestyle_url: Optional[str] = None
+    studio_backdrop_prompt: Optional[str] = None
+    studio_backdrop_url: Optional[str] = None
+    scene_source: Optional[str] = None
     exports: Optional[List[ExportResponse]] = None
     headline: Optional[str] = None
     supporting_text: Optional[str] = None
@@ -182,6 +190,7 @@ class JobStatusResponse(BaseModel):
     validation: Optional[ValidationResponse] = None
     identity: Optional[IdentityResponse] = None
     warnings: Optional[List[str]] = None
+    ai_warnings: List[str] = []
     error: Optional[str] = None
 
 
@@ -234,6 +243,9 @@ def _base_job(status_value: str, original_url: str, created_at: Optional[float] 
         "high_res_url": None,
         "high_res_jpeg_url": None,
         "lifestyle_url": None,
+        "studio_backdrop_prompt": None,
+        "studio_backdrop_url": None,
+        "scene_source": None,
         "exports": None,
         "headline": None,
         "supporting_text": None,
@@ -256,6 +268,7 @@ def _base_job(status_value: str, original_url: str, created_at: Optional[float] 
         "validation": None,
         "identity": None,
         "warnings": None,
+        "ai_warnings": [],
         "error": None,
         "created_at": created_at or time.time(),
     }
@@ -554,6 +567,13 @@ def generate_ai_ad_copy(
         "seo_keywords": _normalize_text_list(copy_data.get("seo_keywords"), fallback["seo_keywords"]),
         "cta": pick_text("cta"),
         "badge": badge or str(fallback.get("badge") or ""),
+        "background_scene_prompt": str(copy_data.get("background_scene_prompt") or "").strip(),
+        "layout_preset": (
+            str(copy_data.get("layout_preset")).strip()
+            if str(copy_data.get("layout_preset")).strip()
+            in {"center_grounded", "split_left_text", "top_hero_card"}
+            else "center_grounded"
+        ),
     }
     merged, replaced = sanitize_copy_identity(merged, identity)
     if replaced:
@@ -699,17 +719,17 @@ def run_ad_generation_pipeline(
     created_at = existing_job.get("created_at") or time.time()
     try:
         logger.info("Starting pipeline for Job ID: %s", job_id)
-        primary_path = Path(original_paths[0])
-        with Image.open(primary_path) as img:
-            original_img = img.convert("RGBA")
-
         logger.info(
             "Processing background removal for Job ID: %s (model=%s)",
             job_id,
             REMBG_MODEL,
         )
-        raw_cutout = remove(original_img, session=REMBG_SESSION)
-        cutout_img = enhance_product_cutout(refine_cutout(raw_cutout, original_img))
+        primary_path = Path(original_paths[0])
+        with Image.open(primary_path) as primary_image:
+            original_img = primary_image.convert("RGBA")
+        cutout_img = remove_background(original_img, session=REMBG_SESSION)
+        cutout_img = select_single_hero_cutout(cutout_img, raw_description)
+        cutout_img = enhance_product_cutout(refine_cutout(cutout_img))
         cutout_filename = f"{job_id}_cutout.png"
         cutout_img.save(OUTPUT_DIR / cutout_filename, format="PNG")
 
@@ -739,7 +759,29 @@ def run_ad_generation_pipeline(
 
         pricing = build_pricing(original_price, discounted_price, currency)
 
-        template_key = normalize_template_key(style, product_analysis)
+        template_key = normalize_style_key(style, product_analysis)
+        prompt_platform = _prompt_platform_for(platform, output_width, output_height)
+        effective_interactive = bool(is_interactive and reference_paths)
+        studio_backdrop_prompt = build_studio_backdrop_prompt(
+            display_name,
+            template_key,
+            prompt_platform,
+            product_analysis=product_analysis,
+            raw_description=raw_description,
+            is_interactive=effective_interactive,
+            has_reference=bool(reference_paths),
+            source_angle_count=len(original_paths),
+        )
+        interaction_scene_prompt = ""
+        if effective_interactive:
+            interaction_scene_prompt = build_interaction_scene_prompt(
+                display_name,
+                template_key,
+                prompt_platform,
+                product_analysis=product_analysis,
+                raw_description=raw_description,
+                has_reference=bool(reference_paths),
+            )
 
         # AI Creative Director - develop advertising strategy before image generation
         from .ai.creative_director_func import creative_director
@@ -753,39 +795,87 @@ def run_ad_generation_pipeline(
         # Build copy data guided by the Creative Director
         from .ai.services import build_creative_brief_from_director
         copy_data = build_creative_brief_from_director(
-            director_output, template_key, pricing, platform, language, raw_description
+            director_output,
+            template_key,
+            pricing,
+            platform,
+            language,
+            raw_description,
+            is_interactive=effective_interactive,
         )
         copy_data["discount_badge"] = str(pricing.get("discount_badge") or "")
 
-        lifestyle_img = None
-        lifestyle_url = None
-        background_for_render = None
+        ai_warnings: List[str] = []
+        try:
+            recent_failures = get_pool().recent_failures(limit=12)
+            if any(failure.get("rate_limited") for failure in recent_failures):
+                ai_warnings.append(
+                    "Gemini AI quota or rate limit reached; fallback copy or creative guidance was used."
+                )
+        except Exception:
+            pass
+        ai_scene_prompt = str(copy_data.get("background_scene_prompt") or "").strip()
+        if ai_scene_prompt:
+            ai_scene_prompt = " ".join(ai_scene_prompt.split())
+            required_suffix = (
+                ", completely empty flat surface, no bottles, no jars, no tripods, "
+                "no light stands, no cameras, no props, no objects, no text"
+            )
+            if not ai_scene_prompt.lower().endswith(required_suffix.lower()):
+                ai_scene_prompt = ai_scene_prompt.rstrip("., ") + required_suffix
+
+        studio_backdrop_img = None
+        studio_backdrop_url = None
+        scene_source = "local_gradient"
         pipeline_warnings: List[str] = []
-        if is_interactive:
-            try:
-                prompt = build_lifestyle_prompt(
-                    display_name,
-                    template_key,
-                    _prompt_platform_for(platform, output_width, output_height),
-                    product_analysis=product_analysis,
-                    has_reference=bool(reference_paths),
-                )
-                image_bytes = generate_lifestyle_image(prompt, size=aspect_ratio)
-                if image_bytes:
-                    lifestyle_img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-                    lifestyle_filename = f"{job_id}_lifestyle.png"
-                    lifestyle_img.save(OUTPUT_DIR / lifestyle_filename, format="PNG")
-                    lifestyle_url = f"/static/outputs/{lifestyle_filename}"
-                    background_for_render = lifestyle_img
-            except Exception as exc:
-                logger.warning(
-                    "Lifestyle image generation failed for Job ID %s; using local studio scene: %s",
-                    job_id,
-                    exc,
-                )
+        scene_prompt = interaction_scene_prompt if effective_interactive else studio_backdrop_prompt
+        studio_photo = None
+        if not effective_interactive:
+            studio_photo = make_studio_photo(
+                str(primary_path), template_key, output_width, output_height, raw_description,
+                pricing=pricing,
+                headline=str(copy_data.get("headline") or ""),
+                brand=brand_name.strip(),
+            )
+            if studio_photo is None:
                 pipeline_warnings.append(
-                    "AI lifestyle scene was unavailable; a locally composed lifestyle background was used with the exact product cutout."
+                    "AI studio photo was unavailable; the product cutout layout was used instead."
                 )
+        try:
+            generated_scene, scene_source, image_ai_warnings = (
+                generate_background_image_with_warnings(
+                    scene_prompt,
+                    output_width,
+                    output_height,
+                    style_hint=template_key,
+                )
+                if studio_photo is None
+                else (generate_style_fallback_background(output_width, output_height, template_key), "studio_photo", [])
+            )
+            ai_warnings.extend(image_ai_warnings)
+            if generated_scene.size != (output_width, output_height):
+                generated_scene = generated_scene.resize(
+                    (output_width, output_height),
+                    Image.Resampling.LANCZOS,
+                )
+            studio_backdrop_img = generated_scene
+            scene_label = "interaction_scene" if effective_interactive else "studio_backdrop"
+            backdrop_filename = f"{job_id}_{scene_label}.png"
+            studio_backdrop_img.save(OUTPUT_DIR / backdrop_filename, format="PNG")
+            studio_backdrop_url = f"/static/outputs/{backdrop_filename}"
+            if scene_source == "local_gradient" and effective_interactive:
+                pipeline_warnings.append(
+                    "AI scene generation was unavailable; a local gradient backdrop was used with the exact product cutout."
+                )
+        except Exception as exc:
+            logger.warning(
+                "Scene generation failed for Job ID %s; using local studio scene: %s",
+                job_id,
+                exc,
+            )
+            pipeline_warnings.append(
+                "AI scene generation was unavailable; a locally composed studio background was used with the exact product cutout."
+            )
 
         logo_img = None
         if logo_path is not None:
@@ -816,7 +906,9 @@ def run_ad_generation_pipeline(
             identity=identity,
             pricing=pricing,
             logo_img=logo_img,
-            background_image=background_for_render,
+            background_image=studio_backdrop_img,
+            scene_source=scene_source,
+            is_interactive=effective_interactive,
             accent_color=accent_color or None,
             product_scale=product_scale,
             product_position=product_position,
@@ -835,6 +927,11 @@ def run_ad_generation_pipeline(
             expected_height=output_height,
         )
 
+        if studio_photo is not None:
+            ad_img = studio_photo  # publish the clean photo itself, without text overlays
+        if studio_photo is not None:
+            # Layout checks describe the cutout template, which this image does not use.
+            validation["warnings"], validation["checks"] = [], []
         exports, export_paths, export_warnings = _save_exports(job_id, ad_img, high_res)
         for warning in export_warnings:
             if warning not in validation["warnings"]:
@@ -869,7 +966,9 @@ def run_ad_generation_pipeline(
             "conflict_terms": identity.get("conflict_terms") or [],
             "visible_text": identity.get("visible_text"),
         }
-        mode = metadata.get("mode", "generated_lifestyle" if background_for_render is not None else "studio")
+        mode = metadata.get("mode", "ai_studio" if studio_backdrop_img is not None else "studio")
+        scene_source = str(metadata.get("scene_source") or scene_source)
+        lifestyle_url = studio_backdrop_url
         ad_png_url = f"/static/outputs/{job_id}_ad.png"
         ad_jpeg_url = f"/static/outputs/{job_id}_ad.jpg"
         high_res_url = next(
@@ -889,6 +988,10 @@ def run_ad_generation_pipeline(
             "high_res_url": high_res_url,
             "high_res_jpeg_url": high_res_jpeg_url,
             "lifestyle_url": lifestyle_url,
+            "studio_backdrop_prompt": scene_prompt,
+            "studio_backdrop_url": studio_backdrop_url,
+            "interaction_scene_prompt": interaction_scene_prompt,
+            "scene_source": scene_source,
             "exports": exports,
             "headline": copy_data.get("headline"),
             "supporting_text": copy_data.get("supporting_text"),
@@ -911,6 +1014,7 @@ def run_ad_generation_pipeline(
             "validation": validation,
             "identity": identity_public,
             "warnings": validation.get("warnings") or [],
+            "ai_warnings": list(dict.fromkeys(ai_warnings)),
             "error": None,
             "created_at": created_at,
         }

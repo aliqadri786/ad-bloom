@@ -143,6 +143,14 @@ class ProviderPool:
 
         return None
 
+    def recent_failures(self, limit: int = 20) -> list:
+        records = getattr(self.tracker, "records", [])
+        return [
+            record.to_dict()
+            for record in records[-max(1, limit):]
+            if not record.success
+        ]
+
     def _cache_key(self, task_name: str, request: dict) -> str:
         payload = {"task": task_name, "request": _cache_safe_request(request)}
         raw = json.dumps(payload, sort_keys=True, default=str)

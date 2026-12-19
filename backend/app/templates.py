@@ -572,6 +572,7 @@ def _paste_product(
     reflection_opacity: float = 0.18,
     floor_shadow: bool = False,
     floor_color: Tuple[int, int, int] = (0, 0, 0),
+    anchor_bottom: bool = False,
 ) -> Tuple[Image.Image, List[int]]:
     left, top, right, bottom = box
     max_w = max(1, right - left)
@@ -582,7 +583,7 @@ def _paste_product(
     new_h = max(1, int(round(product.height * scale)))
     product = product.resize((new_w, new_h), Image.Resampling.LANCZOS)
     prod_x = left + (max_w - new_w) // 2
-    prod_y = top + (max_h - new_h) // 2
+    prod_y = bottom - new_h if anchor_bottom else top + (max_h - new_h) // 2
 
     base = canvas.convert("RGBA")
 
@@ -591,18 +592,26 @@ def _paste_product(
         floor_draw = ImageDraw.Draw(floor_layer)
         base_min = min(base.size)
         ellipse_w = int(new_w * 0.82)
-        ellipse_h = max(12, int(new_h * 0.13))
         cx = prod_x + new_w // 2
-        cy = prod_y + new_h - int(ellipse_h * 0.18)
-        ellipse_box = [
-            cx - ellipse_w // 2,
-            cy - ellipse_h // 2,
-            cx + ellipse_w // 2,
-            cy + ellipse_h // 2,
-        ]
-        floor_draw.ellipse(ellipse_box, fill=(floor_color[0], floor_color[1], floor_color[2], min(170, shadow_opacity + 30)))
-        floor_layer = floor_layer.filter(ImageFilter.GaussianBlur(max(8, int(base_min * 0.018))))
+        cy = prod_y + new_h
+        wide_h = max(16, int(new_h * 0.13))
+        floor_draw.ellipse(
+            [cx - ellipse_w // 2, cy - wide_h / 2, cx + ellipse_w // 2, cy + wide_h / 2],
+            fill=(floor_color[0], floor_color[1], floor_color[2], min(135, shadow_opacity)),
+        )
+        floor_layer = floor_layer.filter(ImageFilter.GaussianBlur(26))
         base = Image.alpha_composite(base, floor_layer)
+
+        contact_layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        contact_draw = ImageDraw.Draw(contact_layer)
+        contact_w = int(new_w * 0.62)
+        contact_h = max(8, int(new_h * 0.045))
+        contact_draw.ellipse(
+            [cx - contact_w // 2, cy - contact_h / 2, cx + contact_w / 2, cy + contact_h / 2],
+            fill=(floor_color[0], floor_color[1], floor_color[2], min(190, shadow_opacity + 40)),
+        )
+        contact_layer = contact_layer.filter(ImageFilter.GaussianBlur(6))
+        base = Image.alpha_composite(base, contact_layer)
 
     if reflection:
         gap = max(2, int(new_h * 0.012))

@@ -108,7 +108,9 @@ def validate_rendered_ad(
             and product_box[2] <= width + 2
             and product_box[3] <= height + 2
         )
-        if inside and p_width >= min_dim * 0.18 and p_height >= min_dim * 0.18 and area_ratio >= 0.07:
+        long_visible = p_width >= min_dim * 0.18 or p_height >= min_dim * 0.18
+        area_visible = area_ratio >= 0.025
+        if inside and long_visible and area_visible:
             add(
                 "product_visibility",
                 "Product visibility",

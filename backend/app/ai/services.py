@@ -69,6 +69,7 @@ def build_copy_prompt(
 
     prompt = f"""
 You are an expert e-commerce copywriter and conversion strategist.
+Act as a commercial Art Director after inspecting the uploaded product photo.
 Create a high-converting social media ad kit for the product below.
 
 - Product Name: {product_name}
@@ -90,6 +91,25 @@ CRITICAL RULES:
 - Do not alter product details to match a different brand or category.
 - If pricing is absent, do not invent prices or discounts.
 - Keep the headline short enough for a poster ad (3-6 words) and supporting_text a compact tagline (2-5 words).
+- Write "background_scene_prompt" as a complete, product-specific commercial advertisement image prompt.
+  Treat the selected style exactly as a real ad style:
+  luxury = cinematic premium set with rich materials and editorial negative space;
+  premium_studio = magazine-quality controlled studio;
+  minimalist = clean pale background and quiet white-space;
+  ecommerce = catalog-clean centered isolation with calm offer area;
+  bold_promo = high-energy sale set with strong contrast and discount-ready negative space;
+  seasonal = tasteful coordinated celebration setting;
+  social = vivid thumb-stopping modern campaign;
+  lifestyle = believable warm real-world setting.
+  Never describe a fixed generic podium or surface. Describe an environment tailored to the exact product category,
+  visible materials, shape, colors and seller context. Do not invent fake competing products.
+  If a lifestyle/reference interaction is expected, design a person/model naturally using or wearing the exact product;
+  when a reference pose is supplied, match that interaction but preserve the main product identity.
+  Never use "studio setup", "empty-stage", "vanity products", "podium", or "pedestal".
+  Exclude random bottles, jars, tripods, stands, cameras, props, duplicated products, text, logos and equipment.
+- Always end "background_scene_prompt" with ", completely empty flat surface, no bottles, no jars, no tripods, no light stands, no cameras, no props, no objects, no text".
+- Choose "layout_preset" from exactly: "center_grounded", "split_left_text", "top_hero_card".
+- Use "split_left_text" for flat-lays or wide/multi-item sets, "top_hero_card" for tall hero products, and "center_grounded" otherwise.
 
 Return ONLY a valid raw JSON object without markdown, code fences, or extra text, using exactly these keys:
 {{
@@ -101,7 +121,9 @@ Return ONLY a valid raw JSON object without markdown, code fences, or extra text
   "hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5", "#tag6", "#tag7", "#tag8"],
   "seo_keywords": ["keyword 1", "keyword 2", "keyword 3", "keyword 4", "keyword 5", "keyword 6"],
   "cta": "Call to action button phrase (e.g. Shop Now, Claim Offer, Explore Collection)",
-  "badge": "A short badge text (2-4 words, e.g. PREMIUM QUALITY, BEST SELLER). Avoid AUTO COLLECTION and FESTIVE COLLECTION."
+  "badge": "A short badge text (2-4 words, e.g. PREMIUM QUALITY, BEST SELLER). Avoid AUTO COLLECTION and FESTIVE COLLECTION.",
+  "background_scene_prompt": "A hyper-specific product-only backdrop, ending with the required 8k phrase",
+  "layout_preset": "center_grounded"
 }}
 """
     return prompt
@@ -151,10 +173,22 @@ def _normalize_hashtag(tag: str) -> str:
 
 def _normalize_copy(parsed: Dict[str, Any]) -> Dict[str, Any]:
     normalized = dict(parsed)
-    for key in ("headline", "supporting_text", "caption", "professional_description", "cta", "badge"):
+    for key in (
+        "headline",
+        "supporting_text",
+        "caption",
+        "professional_description",
+        "cta",
+        "badge",
+        "background_scene_prompt",
+    ):
         value = normalized.get(key)
         if value is not None:
             normalized[key] = str(value).strip()
+    layout = str(normalized.get("layout_preset") or "").strip()
+    normalized["layout_preset"] = (
+        layout if layout in {"center_grounded", "split_left_text", "top_hero_card"} else "center_grounded"
+    )
     hashtags = _normalize_string_list(normalized.get("hashtags"), limit=15)
     normalized["hashtags"] = [tag for tag in (_normalize_hashtag(item) for item in hashtags) if tag]
     normalized["seo_keywords"] = _normalize_string_list(normalized.get("seo_keywords"), limit=20)
@@ -339,6 +373,7 @@ def build_creative_brief_from_director(
     platform: str = "instagram_square",
     language: str = "en",
     raw_description: str = "",
+    is_interactive: bool = False,
 ) -> Dict[str, Any]:
     """
     Convert Creative Director output into a rendering-ready copy/data dictionary.
@@ -365,7 +400,7 @@ def build_creative_brief_from_director(
         raw_description=raw_description,
         product_analysis=brief.product_analysis,
         pricing=pricing,
-        is_interactive=False,
+        is_interactive=is_interactive,
     )
 
     # Infuse the creative director's strategic elements into the copy

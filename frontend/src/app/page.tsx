@@ -105,6 +105,7 @@ type JobResponse = {
   validation?: ValidationReport | null;
   identity?: JobIdentity | null;
   warnings?: string[] | null;
+  ai_warnings?: string[] | null;
   error?: string | null;
 };
 
@@ -373,6 +374,7 @@ export default function Home() {
   const [stepIndex, setStepIndex] = useState(0);
   const [jobId, setJobId] = useState<string | null>(null);
   const [result, setResult] = useState<JobResponse | null>(null);
+  const [aiWarningDismissed, setAiWarningDismissed] = useState(false);
   const [headline, setHeadline] = useState("");
   const [caption, setCaption] = useState("");
   const [professionalDescription, setProfessionalDescription] = useState("");
@@ -1032,6 +1034,7 @@ export default function Home() {
 
         if (job.status === "done") {
           setResult(job);
+          setAiWarningDismissed(false);
           setHeadline(job.headline ?? "");
           setCaption(job.caption ?? "");
           setProfessionalDescription(job.professional_description ?? "");
@@ -1960,6 +1963,30 @@ export default function Home() {
                 </div>
               )}
             </div>
+
+            {result?.ai_warnings && result.ai_warnings.length > 0 && !aiWarningDismissed && (
+              <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/[0.10] px-3.5 py-3 text-amber-50">
+                <div className="flex gap-2.5">
+                  <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-400 text-xs font-black text-slate-950">!</span>
+                  <div>
+                    <p className="text-xs font-bold text-amber-200">AI quota or rate limit notice</p>
+                    <ul className="mt-1 space-y-1 text-[11px] leading-relaxed text-amber-100/90">
+                      {result.ai_warnings.map((warning, index) => (
+                        <li key={`${warning}-${index}`}>{warning}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAiWarningDismissed(true)}
+                  className={`${focusRing} shrink-0 rounded-lg px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/10`}
+                  aria-label="Dismiss AI warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             <div className={`${subPanelClass} p-3 sm:p-4`}>
               {busy && !afterUrl ? (
