@@ -37,18 +37,14 @@ RUN mkdir -p /code/static/outputs
 
 # --- Copy project files ---
 # Backend source code (build context is backend/)
-# Copy the app package which includes all modules and the ai subpackage
 COPY app /code/app
+COPY start.sh /code/start.sh
 
-# --- Environment configuration ---
-# Honor Render's PORT environment variable (defaults to 7860)
-ENV PORT 7860
-
-# --- Expose the port ---
-EXPOSE 7860
+# --- Expose the default port ---
+# Render dynamically assigns port at runtime; 10000 is the fallback
+EXPOSE 10000
 
 # --- Start the application ---
-# Use port 7860 (Render provides this automatically via PORT env var)
-# Workers = 1 for single-process mode (simpler, lower memory on Render free tier)
-# The app.main:app is the FastAPI application entry point
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860", "--workers", "1"]
+# Use start.sh which reads $PORT from environment (Render provides it)
+# Falls back to 10000 when running locally without PORT set
+CMD ["sh", "/code/start.sh"]
