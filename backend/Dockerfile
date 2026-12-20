@@ -54,14 +54,13 @@ COPY backend/main.py /code/main.py
 
 # --- Environment configuration ---
 # Honor Render's PORT environment variable (defaults to 7860)
-# The app's main.py reads PORT env var; we set a default in the CMD
-ENV PORT=${PORT:-7860}
+ENV PORT 7860
 
 # --- Expose the port ---
-EXPOSE ${PORT}
+EXPOSE 7860
 
 # --- Start the application ---
-# Use the PORT environment variable provided by Render
+# Use port 7860 (Render provides this automatically)
 # Workers = 1 for single-process mode (simpler, lower memory on Render free tier)
 # The app.main:app is the FastAPI application entry point
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "${PORT}"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
