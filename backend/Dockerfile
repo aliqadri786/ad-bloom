@@ -48,8 +48,7 @@ ENV PORT 7860
 EXPOSE 7860
 
 # --- Start the application ---
-# Use port 7860 (Render provides this automatically)
+# Use port 7860 (Render provides this automatically via PORT env var)
 # Workers = 1 for single-process mode (simpler, lower memory on Render free tier)
 # The app.main:app is the FastAPI application entry point
-# CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860", "--workers", "1"]
