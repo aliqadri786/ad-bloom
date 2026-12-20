@@ -23,7 +23,7 @@ WORKDIR /code
 
 # --- Install Python dependencies with layer caching ---
 # Copy requirements first to leverage Docker build cache
-# The requirements.txt is at the repo root level
+# requirements.txt is at the repo root (build context is backend/)
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
@@ -38,19 +38,20 @@ RUN mkdir -p /code/static/outputs
 
 # --- Copy project files ---
 # Backend source code (not the entire repo)
-COPY backend/app /code/app
-COPY backend/ai /code/ai
-COPY backend/compose.py /code/compose.py
-COPY backend/cutout.py /code/cutout.py
-COPY backend/identity.py /code/identity.py
-COPY backend/imaging.py /code/imaging.py
-COPY backend/llm.py /code/llm.py
-COPY backend/offers.py /code/offers.py
-COPY backend/preprocess.py /code/preprocess.py
-COPY backend/studio_photo.py /code/studio_photo.py
-COPY backend/templates.py /code/templates.py
-COPY backend/validation.py /code/validation.py
-COPY backend/main.py /code/main.py
+# Paths are relative to the build context (backend/)
+COPY app /code/app
+COPY ai /code/ai
+COPY compose.py /code/compose.py
+COPY cutout.py /code/cutout.py
+COPY identity.py /code/identity.py
+COPY imaging.py /code/imaging.py
+COPY llm.py /code/llm.py
+COPY offers.py /code/offers.py
+COPY preprocess.py /code/preprocess.py
+COPY studio_photo.py /code/studio_photo.py
+COPY templates.py /code/templates.py
+COPY validation.py /code/validation.py
+COPY main.py /code/main.py
 
 # --- Environment configuration ---
 # Honor Render's PORT environment variable (defaults to 7860)
