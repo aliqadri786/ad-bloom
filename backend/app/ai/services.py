@@ -374,15 +374,19 @@ def build_creative_brief_from_director(
     language: str = "en",
     raw_description: str = "",
     is_interactive: bool = False,
+    base_copy: Optional[Dict[str, Any]] = None,
+    product_identity: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Convert Creative Director output into a rendering-ready copy/data dictionary.
 
     This bridges the Creative Director's structured brief with the existing
     rendering pipeline that expects copy-like dictionaries.
-    """
-    from ..main import generate_ai_ad_copy
 
+    If ``base_copy`` is provided, it is used as the source copy (already
+    identity-sanitized by the caller) and no additional copy generation is
+    performed. Otherwise the AI copy generator is invoked directly.
+    """
     # Extract the key elements from the creative brief
     strategy = director_output.advertising_strategy
     brief = director_output.creative_brief
@@ -391,17 +395,22 @@ def build_creative_brief_from_director(
     # Build a display name from the product analysis
     display_name = pa.brand or "Premium Product"
 
-    # Build copy data using the existing AI copy generator, but guided by the director
-    copy_data = generate_ai_ad_copy(
-        display_name=display_name,
-        template_key=template_key,
-        platform=platform,
-        language=language,
-        raw_description=raw_description,
-        product_analysis=brief.product_analysis,
-        pricing=pricing,
-        is_interactive=is_interactive,
-    )
+    if base_copy is not None:
+        copy_data = dict(base_copy)
+    else:
+        from ..main import generate_ai_ad_copy
+
+        copy_data = generate_ai_ad_copy(
+            display_name=display_name,
+            template_key=template_key,
+            platform=platform,
+            language=language,
+            raw_description=raw_description,
+            product_analysis=brief.product_analysis.model_dump(),
+            pricing=pricing,
+            is_interactive=is_interactive,
+            product_identity=product_identity,
+        )
 
     # Infuse the creative director's strategic elements into the copy
     # Override with director-recommended values where copy generation is weak

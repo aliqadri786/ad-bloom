@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Optional
-
-from PIL import Image
 
 from .creative_director import (
     ProductAnalysis,
@@ -11,26 +8,38 @@ from .creative_director import (
     CreativeBrief,
     CreativeDirectorOutput,
 )
-from .services import analyze_product
-from ..identity import resolve_product_identity
-from ..imaging import refine_cutout, enhance_product_cutout, contrast_ratio
 
 
 def _extract_product_analysis(
-    image_paths: List[str], raw_description: str
+    image_paths: List[str],
+    raw_description: str,
+    existing_analysis: Optional[Dict[str, Any]] = None,
+    product_identity: Optional[Dict[str, Any]] = None,
 ) -> ProductAnalysis:
-    """Extract structured product analysis from the analysis pipeline."""
-    try:
-        analysis = analyze_product(image_paths, raw_description=raw_description)
-    except Exception:
-        analysis = None
+    """Extract structured product analysis from the analysis pipeline.
+
+    Reuses an already-computed analysis dictionary (and resolved product
+    identity) when provided so the pipeline does not pay for a second
+    multimodal AI call.
+    """
+    analysis = existing_analysis
+    if not isinstance(analysis, dict):
+        from .services import analyze_product
+
+        try:
+            analysis = analyze_product(image_paths, raw_description=raw_description)
+        except Exception:
+            analysis = None
 
     if not isinstance(analysis, dict):
         return ProductAnalysis(uncertainties=["Product analysis failed or unavailable."])
 
-    # Extract brand from visible_brand if available
-    brand = analysis.get("visible_brand")
+    # Extract brand from visible_brand (prefer authoritative identity when given)
+    identity = product_identity if isinstance(product_identity, dict) else {}
+    brand = identity.get("authoritative_brand") or analysis.get("visible_brand")
     brand_confidence = analysis.get("brand_confidence")
+    if brand and not brand_confidence:
+        brand_confidence = 0.9
     if brand is not None:
         try:
             brand_confidence = float(brand_confidence) if brand_confidence else None
@@ -314,6 +323,8 @@ def creative_director(
     raw_description: str = "",
     platform: str = "instagram_square",
     language: str = "en",
+    product_analysis: Optional[Dict[str, Any]] = None,
+    product_identity: Optional[Dict[str, Any]] = None,
 ) -> CreativeDirectorOutput:
     """
     AI Creative Director - behaves like an experienced commercial advertising art director.
@@ -322,10 +333,18 @@ def creative_director(
     generating an advertisement. Does NOT immediately generate a random background
     and place the product on it.
 
+    ``product_analysis`` and ``product_identity`` may be supplied by the caller
+    to reuse the pipeline's already-computed analysis and identity resolution.
+
     Returns a structured CreativeDirectorOutput suitable for the rendering engine.
     """
     # Step 1: Product Analysis
-    product_analysis = _extract_product_analysis(image_paths, raw_description)
+    product_analysis = _extract_product_analysis(
+        image_paths,
+        raw_description,
+        existing_analysis=product_analysis,
+        product_identity=product_identity,
+    )
 
     # Step 2: Determine recommended style
     recommended_style = _determine_recommended_style(product_analysis, platform)

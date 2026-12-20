@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .imaging import contrast_ratio
 from .llm import scene_for_style
 from .templates import (
     TEMPLATE_DEFINITIONS,
@@ -19,6 +20,7 @@ from .templates import (
     _finalize,
     _fit_cover,
     _gradient_array,
+    _layout_text,
     _palette,
     _paste_product,
     _place_logo_or_brand,
@@ -26,6 +28,27 @@ from .templates import (
 )
 
 Color = Tuple[int, int, int]
+
+
+def _price_color(palette: Dict[str, Color], bg: Color = (8, 10, 10)) -> Color:
+    """Pick the most readable palette color for pricing text on the card."""
+    candidates = [
+        palette.get("accent_2"),
+        palette.get("text"),
+        palette.get("accent"),
+        palette.get("glow"),
+        (255, 255, 255),
+    ]
+    best: Color = (255, 255, 255)
+    best_ratio = -1.0
+    for color in candidates:
+        if not color:
+            continue
+        ratio = contrast_ratio(tuple(color), bg)
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best = tuple(color)
+    return best
 
 
 def _parse_accent(accent_color: Optional[str]) -> Optional[Color]:
@@ -130,25 +153,38 @@ def build_studio_backdrop(
     )
 
 
+def _top_badge_metrics(base: int) -> Tuple[int, int, int, int]:
+    """Return scaled (margin, top, height, gap) for the top badge/brand row."""
+    ui = base / 1080.0
+    margin = max(16, int(round(40 * ui)))
+    top = max(20, int(round(72 * ui)))
+    height = max(30, int(round(44 * ui)))
+    gap = max(10, height // 3)
+    return margin, top, height, gap
+
+
 def _product_box(
     width: int,
     height: int,
     product_scale: float,
     product_position: str,
     layout_preset: str = "center_grounded",
+    top_rows: int = 1,
 ) -> Tuple[int, int, int, int]:
     base = min(width, height)
     margin = max(20, int(base * 0.045))
+    _, badge_top, badge_h, badge_gap = _top_badge_metrics(base)
+    top_reserved = 0 if top_rows <= 0 else badge_top + top_rows * (badge_h + badge_gap)
     if layout_preset == "split_left_text":
         safe_left = int(width * 0.50)
         safe_right = int(width * 0.92)
-        safe_top = int(height * 0.12)
+        safe_top = max(int(height * 0.12), top_reserved)
         safe_bottom = int(height * 0.65)
     else:
         safe_left = int(width * 0.10)
         safe_right = int(width * 0.90)
-        safe_top = int(height * 0.08)
-        safe_bottom = int(height * 0.65 if layout_preset == "center_grounded" else 0.58)
+        safe_top = max(int(height * 0.08), top_reserved)
+        safe_bottom = int(height * (0.625 if layout_preset == "center_grounded" else 0.64))
 
     try:
         scale = max(0.70, min(1.15, float(product_scale)))
@@ -183,7 +219,7 @@ def _product_box(
         bottom += shift
 
     if layout_preset == "center_grounded":
-        shift = int(height * 0.65) - bottom
+        shift = int(height * 0.625) - bottom
         top += shift
         bottom += shift
 
@@ -205,11 +241,12 @@ def _draw_top_badges(
     scale: int,
 ) -> Optional[List[int]]:
     width = canvas.width
-    badge_margin = 40
-    badge_height = max(44, int(round(44 * scale / 1080.0)))
+    base = min(canvas.width, canvas.height)
+    badge_margin, top_y, badge_height, badge_gap = _top_badge_metrics(base)
     discount = str(copy.get("discount_badge") or "").strip()
-    badge_y = 72
-    right_x = width - 40
+    badge_y = top_y
+    right_x = width - badge_margin
+    badge_min_font = max(10, int(round(14 * base / 1080.0)))
 
     if discount:
         discount_box = _draw_badge_pill(
@@ -224,9 +261,9 @@ def _draw_top_badges(
             role="discount_badge",
             text_boxes=text_boxes,
             align_right=True,
-            min_font=max(12, int(round(16 * scale / 1080.0))),
+            min_font=badge_min_font,
         )
-        badge_y = int(discount_box[3] + max(8, badge_height * 0.25))
+        badge_y = int(discount_box[3] + badge_gap)
 
     badge = _dedupe_badge(str(copy.get("badge") or "").strip(), discount)
     if badge:
@@ -242,13 +279,13 @@ def _draw_top_badges(
             role="badge",
             text_boxes=text_boxes,
             align_right=True,
-            min_font=max(11, int(round(14 * scale / 1080.0))),
+            min_font=badge_min_font,
         )
 
     brand = str(identity.get("authoritative_brand") or "").strip()
     if not brand and logo_img is None:
         return None
-    pill_top = 72
+    pill_top = top_y
     pill_bottom = pill_top + badge_height
     pill_left = badge_margin
     pill_right = int(width * 0.52)
@@ -263,19 +300,19 @@ def _draw_top_badges(
     )
     canvas.paste(Image.alpha_composite(canvas, brand_layer).convert(canvas.mode))
     draw = ImageDraw.Draw(canvas)
-    inner_left = pill_left + 10
+    inner_left = pill_left + max(8, int(round(10 * base / 1080.0)))
     logo_box: Optional[List[int]] = None
     if logo_img is not None:
         logo = logo_img.convert("RGBA")
-        max_logo_h = max(28, badge_height - 12)
+        max_logo_h = max(20, int(round(badge_height * 0.72)))
         ratio = min(1.0, max_logo_h / max(1, logo.height))
         logo = logo.resize((max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))), Image.Resampling.LANCZOS)
         py = pill_top + (badge_height - logo.height) // 2
         canvas.paste(logo, (inner_left, py), logo)
         logo_box = [inner_left, py, inner_left + logo.width, py + logo.height]
-        inner_left += logo.width + 8
+        inner_left += logo.width + max(6, badge_gap // 2)
     if brand:
-        brand_box = (inner_left, pill_top, pill_right - 12, pill_bottom)
+        brand_box = (inner_left, pill_top, pill_right - max(6, badge_gap // 2), pill_bottom)
         brand_text_box = _place_logo_or_brand(
             canvas,
             draw,
@@ -303,168 +340,42 @@ def _draw_bottom_copy(
     layout_preset: str = "center_grounded",
 ) -> Optional[List[int]]:
     width, height = canvas.size
+    ui = scale / 1080.0
+    bg_dark: Color = (8, 10, 10)
+
     if layout_preset == "split_left_text":
         content_left = int(width * 0.06)
         content_right = int(width * 0.48)
-        content_top = int(height * 0.24)
-        content_bottom = int(height * 0.90)
+        content_top = int(height * 0.16)
+        content_bottom = int(height * 0.88)
         align = "left"
-        content_width = content_right - content_left
-        cta_height = max(30, int(round(54 * scale / 1080.0)))
-        price_height = max(26, int(round(48 * scale / 1080.0)))
-        support_height = max(20, int(round(36 * scale / 1080.0)))
-        gap = max(6, int(round(10 * scale / 1080.0)))
-        headline_height = max(34, int(height * 0.10))
-        has_cta = bool(str(copy.get("cta") or "").strip())
-        has_price = bool(
-            pricing
-            and (
-                pricing.get("discounted_price") is not None
-                or pricing.get("original_price") is not None
-            )
-        )
-
-        def render_split(target_draw: ImageDraw.ImageDraw, target_boxes: List[Dict[str, Any]], measure_only: bool = False) -> Tuple[int, Optional[List[int]]]:
-            cursor = content_top
-            used = _draw_text_block(
-                target_draw,
-                str(copy.get("headline") or copy.get("display_name") or "Premium Product"),
-                family="sans_bold",
-                max_width=content_width - scale * 0.02,
-                max_height=headline_height,
-                start_size=max(24, int(round(62 * scale / 1080.0))),
-                min_size=max(14, int(round(27 * scale / 1080.0))),
-                max_lines=2,
-                x=content_left,
-                y=cursor,
-                width=content_width,
-                align="left",
-                fill=(255, 255, 255),
-                role="headline",
-                text_boxes=target_boxes,
-                bg_color=(8, 10, 10),
-                stroke_width=1,
-                stroke_fill=(0, 0, 0),
-            )
-            cursor += used + gap
-
-            supporting = str(copy.get("supporting_text") or "").strip()
-            if supporting:
-                used = _draw_text_block(
-                    target_draw,
-                    supporting,
-                    family="sans",
-                    max_width=content_width - scale * 0.04,
-                    max_height=support_height,
-                    start_size=max(16, int(round(31 * scale / 1080.0))),
-                    min_size=max(12, int(round(19 * scale / 1080.0))),
-                    max_lines=1,
-                    x=content_left,
-                    y=cursor,
-                    width=content_width,
-                    align="left",
-                    fill=(234, 228, 216),
-                    role="supporting_text",
-                    text_boxes=target_boxes,
-                    bg_color=(8, 10, 10),
-                )
-                cursor += used + gap
-
-            if has_price:
-                used = _draw_price_row(
-                    target_draw,
-                    pricing,
-                    x=content_left,
-                    y=cursor,
-                    width=content_width,
-                    max_height=price_height,
-                    align="left",
-                    main_color=palette["accent_2"],
-                    old_color=(206, 201, 192),
-                    bg_color=(8, 10, 10),
-                    text_boxes=target_boxes,
-                    min_size=max(14, int(round(20 * scale / 1080.0))),
-                )
-                cursor += used + gap
-
-            cta_box: Optional[List[int]] = None
-            if has_cta:
-                cta_y = cursor + (24 if not measure_only else 24)
-                cta_box = _draw_cta(
-                    target_draw,
-                    str(copy.get("cta") or "").strip(),
-                    x=content_left,
-                    y=cta_y,
-                    max_width=content_width,
-                    height=cta_height,
-                    align="left",
-                    fill=palette["cta_bg"],
-                    fg=palette["cta_fg"],
-                    text_boxes=target_boxes,
-                )
-                return cta_y + cta_height, cta_box
-            return cursor, cta_box
-
-        scratch = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        scratch_draw = ImageDraw.Draw(scratch)
-        scratch_boxes: List[Dict[str, Any]] = []
-        cta_bottom, _ = render_split(scratch_draw, scratch_boxes, measure_only=True)
-        card_top = content_top - 14
-        card_bottom = cta_bottom + 14
-        card_height = cta_bottom - card_top + 28
-        card = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        card_draw = ImageDraw.Draw(card)
-        card_draw.rounded_rectangle(
-            [
-                content_left - int(width * 0.018),
-                card_top,
-                content_right + int(width * 0.018),
-                card_bottom,
-            ],
-            radius=max(18, int(scale * 0.026)),
-            fill=(5, 8, 8, 188),
-            outline=(255, 255, 255, 32),
-            width=1,
-        )
-        canvas.paste(Image.alpha_composite(canvas, card).convert(canvas.mode))
-        final_draw = ImageDraw.Draw(canvas)
-        _, cta_box = render_split(final_draw, text_boxes)
-        return cta_box
     elif layout_preset == "top_hero_card":
         content_left = int(width * 0.08)
         content_right = int(width * 0.92)
-        content_top = int(height * 0.66)
-        content_bottom = int(height * 0.96)
-        align = "center"
-    else:
-        margin = max(24, int(round(58 * scale / 1080.0)))
-        content_left = margin
-        content_right = width - margin
-        content_top = int(height * 0.645)
+        content_top = int(height * 0.68)
         content_bottom = int(height * 0.945)
         align = "center"
-    content_width = content_right - content_left
-    card = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    card_draw = ImageDraw.Draw(card)
-    card_draw.rounded_rectangle(
-        [
-            content_left - int(width * 0.018),
-            content_top - int(height * 0.018),
-            content_right + int(width * 0.018),
-            content_bottom + int(height * 0.012),
-        ],
-        radius=max(18, int(scale * 0.026)),
-        fill=(5, 8, 8, 188),
-        outline=(255, 255, 255, 32),
-        width=1,
-    )
-    canvas.paste(Image.alpha_composite(canvas, card).convert(canvas.mode))
-    draw = ImageDraw.Draw(canvas)
-    available = content_bottom - content_top
-    cta_height = max(30, int(round(54 * scale / 1080.0)))
-    price_height = max(26, int(round(48 * scale / 1080.0)))
-    support_height = max(20, int(round(36 * scale / 1080.0)))
-    gap = max(6, int(round(10 * scale / 1080.0)))
+    else:
+        margin = max(20, int(round(64 * ui)))
+        content_left = margin
+        content_right = width - margin
+        content_top = int(height * 0.63)
+        content_bottom = int(height * 0.945)
+        align = "center"
+
+    content_width = max(60, content_right - content_left)
+    available = max(80, content_bottom - content_top)
+
+    cta_height = max(34, int(round(58 * ui)))
+    price_height = max(26, int(round(54 * ui)))
+    support_height = max(22, int(64 * ui))
+    rule_height = max(2, int(round(3 * ui)))
+    rule_width = max(34, int(round(56 * ui)))
+    rule_gap = max(8, int(round(16 * ui)))
+    headline_gap = max(8, int(round(14 * ui)))
+    price_gap = max(6, int(round(10 * ui)))
+    cta_gap = max(18, int(round(30 * ui)))
+
     has_cta = bool(str(copy.get("cta") or "").strip())
     has_price = bool(
         pricing
@@ -473,57 +384,116 @@ def _draw_bottom_copy(
             or pricing.get("original_price") is not None
         )
     )
-    reserved = (cta_height if has_cta else 0) + (price_height if has_price else 0) + gap * 2
-    headline_height = max(max(34, int(scale * 0.05)), min(int(available * 0.38), available - reserved - support_height))
-
-    headline = str(copy.get("headline") or copy.get("display_name") or "Premium Product")
-    cursor = content_top
-    used = _draw_text_block(
-        draw,
-        headline,
-        family="sans_bold",
-        max_width=content_width - scale * 0.02,
-        max_height=headline_height,
-        start_size=max(24, int(round(62 * scale / 1080.0))),
-        min_size=max(14, int(round(27 * scale / 1080.0))),
-        max_lines=2,
-        x=content_left,
-        y=cursor,
-        width=content_width,
-        align=align,
-        fill=(255, 255, 255),
-        role="headline",
-        text_boxes=text_boxes,
-        bg_color=(8, 10, 10),
-        stroke_width=1,
-        stroke_fill=(0, 0, 0),
-    )
-    cursor += used + gap
-
+    headline = str(copy.get("headline") or copy.get("display_name") or "Premium Product").strip()
     supporting = str(copy.get("supporting_text") or "").strip()
-    if supporting and cursor + support_height < content_bottom:
-        used = _draw_text_block(
+    supporting = supporting if supporting else ""
+
+    headline_max_cap = max(38, int(round(150 * ui)))
+    headline_start = max(26, int(round(66 * ui)))
+    headline_min = max(15, int(round(30 * ui)))
+    support_start = max(16, int(round(30 * ui)))
+    support_min = max(11, int(round(18 * ui)))
+
+    support_layout = (
+        _layout_text(
             draw,
             supporting,
-            family="sans",
-            max_width=content_width - scale * 0.04,
-            max_height=support_height,
-            start_size=max(16, int(round(31 * scale / 1080.0))),
-            min_size=max(12, int(round(19 * scale / 1080.0))),
-            max_lines=1,
+            "sans",
+            content_width * 0.92,
+            support_height,
+            support_start,
+            support_min,
+            max_lines=2,
+            line_spacing=1.08,
+        )
+        if supporting
+        else None
+    )
+    support_block_h = float(support_layout["total_height"]) if support_layout else 0.0
+
+    fixed_without_headline = (
+        rule_height
+        + rule_gap
+        + (headline_gap if supporting else 0)
+        + support_block_h
+        + ((price_gap + price_height) if has_price else 0)
+        + ((cta_gap + cta_height) if has_cta else 0)
+    )
+    headline_limit = max(headline_min * 1.15, min(headline_max_cap, available - fixed_without_headline))
+    headline_layout = _layout_text(
+        draw,
+        headline,
+        "sans_bold",
+        content_width,
+        headline_limit,
+        headline_start,
+        headline_min,
+        max_lines=2,
+        line_spacing=1.04,
+    )
+    headline_block_h = float(headline_layout["total_height"]) if headline_layout else 0.0
+    stack_height = fixed_without_headline + headline_block_h
+    cursor = max(content_top, int(round(content_bottom - stack_height)))
+
+    rule_color = _price_color(palette, bg_dark)
+    rule_x = content_left + (content_width - rule_width) / 2.0 if align == "center" else content_left
+    draw.rounded_rectangle(
+        [int(round(rule_x)), int(round(cursor)), int(round(rule_x + rule_width)), int(round(cursor + rule_height))],
+        radius=max(1, rule_height // 2),
+        fill=rule_color,
+    )
+    cursor += rule_height + rule_gap
+
+    if headline_layout:
+        used = _draw_text_block(
+            draw,
+            headline,
+            family="sans_bold",
+            max_width=content_width,
+            max_height=headline_limit,
+            start_size=headline_start,
+            min_size=headline_min,
+            max_lines=2,
             x=content_left,
             y=cursor,
             width=content_width,
             align=align,
-            fill=(234, 228, 216),
+            fill=(255, 255, 255),
+            role="headline",
+            text_boxes=text_boxes,
+            bg_color=bg_dark,
+            line_spacing=1.04,
+            stroke_width=1,
+            stroke_fill=(0, 0, 0),
+        )
+        cursor += used
+
+    if support_layout:
+        cursor += headline_gap
+        used = _draw_text_block(
+            draw,
+            supporting,
+            family="sans",
+            max_width=content_width * 0.92,
+            max_height=support_height,
+            start_size=support_start,
+            min_size=support_min,
+            max_lines=2,
+            x=content_left,
+            y=cursor,
+            width=content_width,
+            align=align,
+            fill=(231, 225, 215),
             role="supporting_text",
             text_boxes=text_boxes,
-            bg_color=(8, 10, 10),
+            bg_color=bg_dark,
+            line_spacing=1.08,
         )
-        cursor += used + gap
+        cursor += used
 
     if has_price:
-        used = _draw_price_row(
+        cursor += price_gap
+        _draw_price_row(
             draw,
             pricing,
             x=content_left,
@@ -531,27 +501,36 @@ def _draw_bottom_copy(
             width=content_width,
             max_height=price_height,
             align=align,
-            main_color=palette["accent_2"],
-            old_color=(206, 201, 192),
-            bg_color=(8, 10, 10),
+            main_color=_price_color(palette, bg_dark),
+            old_color=(205, 198, 186),
+            bg_color=bg_dark,
             text_boxes=text_boxes,
-            min_size=max(14, int(round(20 * scale / 1080.0))),
+            min_size=max(14, int(round(20 * ui))),
         )
-        cursor += used + gap
+        cursor += price_height
 
     cta_box: Optional[List[int]] = None
     if has_cta:
-        cta_y = min(max(cursor, content_bottom - cta_height), content_bottom - cta_height)
+        cursor += cta_gap
+        cta_fill = tuple(palette.get("cta_bg") or (255, 255, 255))
+        cta_fg = tuple(palette.get("cta_fg") or (20, 20, 20))
+        if contrast_ratio(cta_fill, bg_dark) < 1.7:
+            badge_bg = tuple(palette.get("badge_bg") or cta_fill)
+            badge_fg = tuple(palette.get("badge_fg") or cta_fg)
+            if contrast_ratio(badge_bg, bg_dark) >= 1.7:
+                cta_fill, cta_fg = badge_bg, badge_fg
+            else:
+                cta_fill, cta_fg = badge_fg, badge_bg
         cta_box = _draw_cta(
             draw,
             str(copy.get("cta") or "").strip(),
             x=content_left,
-            y=cta_y,
+            y=cursor,
             max_width=content_width,
             height=cta_height,
             align=align,
-            fill=palette["cta_bg"],
-            fg=palette["cta_fg"],
+            fill=cta_fill,
+            fg=cta_fg,
             text_boxes=text_boxes,
         )
     return cta_box
@@ -586,8 +565,12 @@ def render_ad(
     warnings: List[str] = []
 
     if background_image is not None:
-        canvas = _fit_cover(background_image, width, height).convert("RGBA")
         scene_source = str(scene_source or "local_gradient")
+        canvas = _fit_cover(background_image, width, height).convert("RGBA")
+        if scene_source in {"cloudflare_flux", "pollinations_free"}:
+            canvas = canvas.filter(
+                ImageFilter.GaussianBlur(radius=max(0.8, min(width, height) * 0.0015))
+            )
         if scene_source == "local_gradient" and is_interactive:
             warning = (
                 f"AI image quota or timeout reached; a clean {key} style-colored fallback background "
@@ -610,15 +593,29 @@ def render_ad(
         else "studio"
     )
 
-    canvas = _apply_scrim(canvas, side="bottom", color=(6, 8, 8), strength=235, start=0.62)
-    placement_box = _product_box(width, height, product_scale, product_position, layout_preset)
+    canvas = _apply_scrim(canvas, side="bottom", color=(7, 9, 10), strength=250, start=0.34)
+    if layout_preset == "split_left_text":
+        canvas = _apply_scrim(canvas, side="left", color=(7, 9, 10), strength=238, start=0.20)
+    discount_text = str(copy.get("discount_badge") or "").strip()
+    badge_text = _dedupe_badge(str(copy.get("badge") or "").strip(), discount_text)
+    brand_text = str(identity.get("authoritative_brand") or "").strip()
+    has_top_ui = bool(discount_text or badge_text or brand_text or logo_img is not None)
+    top_rows = 0 if not has_top_ui else (2 if (discount_text and badge_text) else 1)
+    placement_box = _product_box(
+        width,
+        height,
+        product_scale,
+        product_position,
+        layout_preset,
+        top_rows=top_rows,
+    )
     canvas, product_box = _paste_product(
         canvas,
         cutout_img,
         placement_box,
-        shadow_opacity=120,
-        shadow_blur=max(12, int(round(26 * scale / 1080.0))),
-        shadow_offset=(0, max(6, int(round(14 * scale / 1080.0)))),
+        shadow_opacity=150,
+        shadow_blur=max(12, int(round(30 * scale / 1080.0))),
+        shadow_offset=(0, max(6, int(round(16 * scale / 1080.0)))),
         floor_shadow=True,
         floor_color=(0, 0, 0),
         anchor_bottom=layout_preset == "center_grounded",

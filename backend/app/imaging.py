@@ -11,17 +11,24 @@ def refine_cutout(
     cutout_img: Image.Image,
     original_img: Optional[Image.Image] = None,
 ) -> Image.Image:
-    """Refine a rembg matte: remove haze/islands, decontaminate edges, and trim."""
+    """Refine a rembg matte: rescue weak mattes, remove islands, decontaminate edges, feather and trim."""
     rgba = cutout_img.convert("RGBA")
     arr = np.asarray(rgba, dtype=np.float32).copy()
     rgb = arr[:, :, :3].copy()
-    alpha = arr[:, :, 3].copy()
-    if float(alpha.max()) <= 0:
+    raw_alpha = arr[:, :, 3].copy()
+    max_raw_alpha = float(raw_alpha.max())
+    if max_raw_alpha <= 0:
         return rgba
 
-    alpha = np.clip((alpha - 8.0) * (255.0 / 235.0), 0.0, 255.0)
+    # Transparent glass/perfume cutouts can come back with a very weak matte
+    # (e.g. peak alpha around 10-40). Normalizing the peak keeps those pixels
+    # alive instead of thresholding the whole product away.
+    if max_raw_alpha < 200.0:
+        raw_alpha = np.clip(raw_alpha * (255.0 / max_raw_alpha), 0.0, 255.0)
 
-    mask = alpha > 16.0
+    alpha = np.clip((raw_alpha - 3.0) * (255.0 / 249.0), 0.0, 255.0)
+
+    mask = alpha > 8.0
     labeled, num = ndi.label(mask)
     if num > 1:
         sizes = ndi.sum(mask, labeled, range(1, num + 1))
@@ -38,7 +45,7 @@ def refine_cutout(
     if solid.any():
         distances, indices = ndi.distance_transform_edt(~solid, return_indices=True)
         nearest_rgb = rgb[indices[0], indices[1]]
-        semi = (alpha > 0.0) & (alpha < 235.0) & (distances <= 14.0)
+        semi = (alpha > 0.0) & (alpha < 235.0) & (distances <= 18.0)
         if semi.any():
             blend = np.clip((235.0 - alpha) / 235.0, 0.0, 1.0)
             weight = blend[semi][:, None]
@@ -50,11 +57,21 @@ def refine_cutout(
             if interior.any():
                 _, inner_indices = ndi.distance_transform_edt(~interior, return_indices=True)
                 inner_rgb = rgb[inner_indices[0], inner_indices[1]]
-                rgb[edge] = rgb[edge] * 0.72 + inner_rgb[edge] * 0.28
+                rgb[edge] = rgb[edge] * 0.62 + inner_rgb[edge] * 0.38
 
-    alpha_smooth = ndi.gaussian_filter(alpha, sigma=0.55)
-    alpha = np.where(alpha > 0.0, np.clip(alpha_smooth * 1.03, 0.0, 255.0), 0.0)
-    alpha[alpha < 4.0] = 0.0
+    active = alpha > 0.0
+    active_count = max(1.0, float(active.sum()))
+    semi_fraction = float(((alpha > 0.0) & (alpha < 255.0)).sum()) / active_count
+    if semi_fraction < 0.05:
+        feather_sigma = 0.9
+    elif semi_fraction < 0.20:
+        feather_sigma = 0.65
+    else:
+        feather_sigma = 0.5
+
+    alpha_smooth = ndi.gaussian_filter(alpha, sigma=feather_sigma)
+    alpha = np.where(active, np.clip(alpha_smooth * 1.02, 0.0, 255.0), 0.0)
+    alpha[alpha < 2.5] = 0.0
 
     arr[:, :, :3] = np.clip(rgb, 0.0, 255.0)
     arr[:, :, 3] = alpha
@@ -82,10 +99,61 @@ def enhance_product_cutout(cutout_img: Image.Image) -> Image.Image:
     rgb = ImageEnhance.Contrast(rgb).enhance(1.035)
     rgb = ImageEnhance.Brightness(rgb).enhance(1.012)
     longest = max(rgb.size)
-    radius = 1.1 if longest >= 900 else 0.8
-    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=radius, percent=52, threshold=3))
+    if longest < 480:
+        radius, percent = 0.85, 64
+    elif longest < 900:
+        radius, percent = 1.0, 58
+    else:
+        radius, percent = 1.15, 52
+    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=radius, percent=percent, threshold=3))
     r, g, b = rgb.split()
     return Image.merge("RGBA", (r, g, b, alpha))
+
+
+def upscale_small_cutout(
+    cutout_img: Image.Image,
+    min_long_edge: int = 900,
+    max_scale: float = 4.0,
+) -> Image.Image:
+    """Upscale a small cutout with clean transparent-pixel colors to keep edges crisp."""
+    rgba = cutout_img.convert("RGBA")
+    longest = max(rgba.size)
+    if longest <= 0 or longest >= min_long_edge:
+        return rgba
+    scale = min(max_scale, min_long_edge / float(longest))
+    if scale <= 1.05:
+        return rgba
+
+    arr = np.asarray(rgba, dtype=np.float32)
+    rgb = arr[:, :, :3].copy()
+    alpha = arr[:, :, 3].copy()
+    solid = alpha >= 128.0
+    if solid.any():
+        _, indices = ndi.distance_transform_edt(~solid, return_indices=True)
+        nearest_rgb = rgb[indices[0], indices[1]]
+        # Fill fully transparent pixels with the nearest product color so
+        # Lanczos resampling cannot bleed background/black into soft edges.
+        bleed = alpha < 16.0
+        rgb[bleed] = nearest_rgb[bleed]
+
+    target_size = (
+        max(1, int(round(rgba.width * scale))),
+        max(1, int(round(rgba.height * scale))),
+    )
+    rgb_image = Image.fromarray(np.clip(rgb, 0.0, 255.0).astype(np.uint8), "RGB").resize(
+        target_size, Image.Resampling.LANCZOS
+    )
+    alpha_image = Image.fromarray(np.clip(alpha, 0.0, 255.0).astype(np.uint8), "L").resize(
+        target_size, Image.Resampling.LANCZOS
+    )
+    upscaled = Image.merge(
+        "RGBA",
+        (*rgb_image.split(), alpha_image),
+    )
+    alpha_arr = np.asarray(alpha_image, dtype=np.float32)
+    alpha_arr[alpha_arr < 2.0] = 0.0
+    r, g, b = upscaled.split()[:3]
+    return Image.merge("RGBA", (r, g, b, Image.fromarray(alpha_arr.astype(np.uint8), "L")))
 
 
 def sharpen_final_rgb(image: Image.Image) -> Image.Image:

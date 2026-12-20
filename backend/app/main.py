@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -35,7 +36,7 @@ from .ai.services import (
 from .compose import render_ad
 from .cutout import get_session, remove_background, select_single_hero_cutout
 from .identity import resolve_product_identity, sanitize_copy_identity
-from .imaging import enhance_product_cutout, refine_cutout
+from .imaging import enhance_product_cutout, refine_cutout, upscale_small_cutout
 from .llm import (
     STYLE_ALIASES,
     build_interaction_scene_prompt,
@@ -84,6 +85,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+VARIATION_JOBS: Dict[str, Dict[str, Any]] = {}
+VARIATION_JOBS_LOCK = threading.Lock()
 
 REMBG_MODEL = os.getenv("REMBG_MODEL", "isnet-general-use")
 REMBG_SESSION = get_session(REMBG_MODEL)
@@ -194,6 +197,80 @@ class JobStatusResponse(BaseModel):
     error: Optional[str] = None
 
 
+class VariationItemResponse(BaseModel):
+    variation_index: int
+    variation_id: Optional[str] = None
+    style: Optional[str] = None
+    template: Optional[str] = None
+    template_label: Optional[str] = None
+    style_label: Optional[str] = None
+    concept: Optional[str] = None
+    explanation: Optional[str] = None
+    visual_mood: Optional[str] = None
+    color_palette: Optional[List[str]] = None
+    composition: Optional[str] = None
+    typography: Optional[str] = None
+    product_preservation: Optional[str] = None
+    headline: Optional[str] = None
+    supporting_text: Optional[str] = None
+    cta: Optional[str] = None
+    badge: Optional[str] = None
+    discount_badge: Optional[str] = None
+    caption: Optional[str] = None
+    status: str = "pending"
+    error: Optional[str] = None
+    quality_score: int = 0
+    width: Optional[int] = None
+    height: Optional[int] = None
+    mode: Optional[str] = None
+    ad_url: Optional[str] = None
+    ad_jpeg_url: Optional[str] = None
+    high_res_url: Optional[str] = None
+    high_res_jpeg_url: Optional[str] = None
+    exports: List[ExportResponse] = []
+    validation: Optional[ValidationResponse] = None
+    selected: bool = False
+    warnings: List[str] = []
+    brief_used: Optional[Any] = None
+
+
+class VariationJobResponse(BaseModel):
+    variation_id: str
+    status: str
+    variation_count: int = 3
+    platform: Optional[str] = None
+    language: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    original_url: Optional[str] = None
+    cutout_url: Optional[str] = None
+    identity: Optional[IdentityResponse] = None
+    selected_variation_index: Optional[int] = None
+    variations: List[VariationItemResponse] = []
+    warnings: List[str] = []
+    error: Optional[str] = None
+    created_at: Optional[float] = None
+
+
+class VariationGenerateResponse(BaseModel):
+    variation_id: str
+    status: str
+
+
+class RegenerateVariationRequest(BaseModel):
+    variation_index: int
+    style: Optional[str] = None
+    headline: Optional[str] = None
+    supporting_text: Optional[str] = None
+    cta: Optional[str] = None
+    badge: Optional[str] = None
+    accent_color: Optional[str] = None
+
+
+class SelectVariationRequest(BaseModel):
+    variation_index: int
+
+
 def _job_file(job_id: str) -> Path:
     return OUTPUT_DIR / f"{job_id}.json"
 
@@ -231,6 +308,74 @@ def _read_job(job_id: str) -> Optional[Dict[str, Any]]:
     with JOBS_LOCK:
         JOBS[job_id] = content
     return content
+
+
+def _variation_file(variation_id: str) -> Path:
+    return OUTPUT_DIR / f"{variation_id}_variations.json"
+
+
+def _write_variation_job(variation_id: str, job: Dict[str, Any]) -> None:
+    with VARIATION_JOBS_LOCK:
+        VARIATION_JOBS[variation_id] = job
+    try:
+        _variation_file(variation_id).write_text(
+            json.dumps(job, ensure_ascii=False, default=str),
+            encoding="utf-8",
+        )
+    except Exception:
+        logger.exception("Could not persist variation job state for %s", variation_id)
+
+
+def _read_variation_job(variation_id: str) -> Optional[Dict[str, Any]]:
+    if not _is_valid_job_id(variation_id):
+        return None
+    with VARIATION_JOBS_LOCK:
+        job = VARIATION_JOBS.get(variation_id)
+    if job is not None:
+        return job
+    path = _variation_file(variation_id)
+    if not path.exists():
+        return None
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        logger.warning("Could not read persisted variation job %s", variation_id)
+        return None
+    if not isinstance(content, dict):
+        return None
+    with VARIATION_JOBS_LOCK:
+        VARIATION_JOBS[variation_id] = content
+    return content
+
+
+def _base_variation_job(
+    variation_id: str,
+    status_value: str,
+    original_url: str,
+    variation_count: int,
+    platform: str,
+    language: str,
+    width: int,
+    height: int,
+    created_at: Optional[float] = None,
+) -> Dict[str, Any]:
+    return {
+        "variation_id": variation_id,
+        "status": status_value,
+        "variation_count": variation_count,
+        "platform": platform,
+        "language": language,
+        "width": width,
+        "height": height,
+        "original_url": original_url,
+        "cutout_url": None,
+        "identity": None,
+        "selected_variation_index": None,
+        "variations": [],
+        "warnings": [],
+        "error": None,
+        "created_at": created_at or time.time(),
+    }
 
 
 def _base_job(status_value: str, original_url: str, created_at: Optional[float] = None) -> Dict[str, Any]:
@@ -284,6 +429,14 @@ def _cleanup_expired_jobs() -> None:
         ]
         for job_id in expired:
             JOBS.pop(job_id, None)
+    with VARIATION_JOBS_LOCK:
+        expired_variations = [
+            variation_id
+            for variation_id, job in VARIATION_JOBS.items()
+            if now - float(job.get("created_at") or now) > JOB_TTL_SECONDS
+        ]
+        for variation_id in expired_variations:
+            VARIATION_JOBS.pop(variation_id, None)
     for job_id in expired:
         for path in OUTPUT_DIR.glob(f"{job_id}*"):
             try:
@@ -729,7 +882,7 @@ def run_ad_generation_pipeline(
             original_img = primary_image.convert("RGBA")
         cutout_img = remove_background(original_img, session=REMBG_SESSION)
         cutout_img = select_single_hero_cutout(cutout_img, raw_description)
-        cutout_img = enhance_product_cutout(refine_cutout(cutout_img))
+        cutout_img = enhance_product_cutout(upscale_small_cutout(refine_cutout(cutout_img)))
         cutout_filename = f"{job_id}_cutout.png"
         cutout_img.save(OUTPUT_DIR / cutout_filename, format="PNG")
 
@@ -783,26 +936,59 @@ def run_ad_generation_pipeline(
                 has_reference=bool(reference_paths),
             )
 
-        # AI Creative Director - develop advertising strategy before image generation
-        from .ai.creative_director_func import creative_director
-        director_output = creative_director(
-            image_paths=[str(p) for p in original_paths],
-            raw_description=raw_description,
+        # Base copy is generated first with identity sanitization so that the
+        # authoritative visible brand (e.g. LIGE) can never be replaced by an
+        # AI-hallucinated brand (e.g. ROLEX).
+        base_copy = generate_ai_ad_copy(
+            display_name=display_name,
+            template_key=template_key,
             platform=platform,
             language=language,
+            raw_description=raw_description,
+            product_analysis=product_analysis,
+            pricing=pricing,
+            is_interactive=effective_interactive,
+            product_identity=identity,
         )
 
-        # Build copy data guided by the Creative Director
-        from .ai.services import build_creative_brief_from_director
-        copy_data = build_creative_brief_from_director(
-            director_output,
-            template_key,
-            pricing,
-            platform,
-            language,
-            raw_description,
-            is_interactive=effective_interactive,
-        )
+        # AI Creative Director - develop advertising strategy before image generation
+        director_output = None
+        try:
+            from .ai.creative_director_func import creative_director
+
+            director_output = creative_director(
+                image_paths=[str(p) for p in original_paths],
+                raw_description=raw_description,
+                platform=platform,
+                language=language,
+                product_analysis=product_analysis,
+                product_identity=identity,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Creative Director unavailable for Job ID %s; using direct copy path: %s",
+                job_id,
+                exc,
+            )
+
+        # Build copy data guided by the Creative Director, reusing the
+        # identity-sanitized base copy.
+        if director_output is not None:
+            from .ai.services import build_creative_brief_from_director
+
+            copy_data = build_creative_brief_from_director(
+                director_output,
+                template_key,
+                pricing,
+                platform,
+                language,
+                raw_description,
+                is_interactive=effective_interactive,
+                base_copy=base_copy,
+                product_identity=identity,
+            )
+        else:
+            copy_data = base_copy
         copy_data["discount_badge"] = str(pricing.get("discount_badge") or "")
 
         ai_warnings: List[str] = []
@@ -1033,6 +1219,356 @@ def run_ad_generation_pipeline(
         _write_job(job_id, error_job)
 
 
+def _identity_public(identity: Dict[str, Any], display_name: str) -> Dict[str, Any]:
+    return {
+        "authoritative_brand": identity.get("authoritative_brand"),
+        "brand_source": identity.get("brand_source"),
+        "display_name": display_name,
+        "brand_conflict_detected": bool(identity.get("brand_conflict_detected")),
+        "conflict_terms": identity.get("conflict_terms") or [],
+        "visible_text": identity.get("visible_text"),
+    }
+
+
+def _variation_progress_callback(variation_id: str):
+    def update(index: int, item: Dict[str, Any]) -> None:
+        job = _read_variation_job(variation_id)
+        if job is None:
+            return
+        items = job.setdefault("variations", [])
+        while len(items) <= index:
+            items.append({})
+        previous = items[index] or {}
+        if previous.get("selected"):
+            item["selected"] = True
+        items[index] = item
+        _write_variation_job(variation_id, job)
+
+    return update
+
+
+def run_multi_variation_pipeline(
+    variation_id: str,
+    original_paths: List[Path],
+    product_name: str,
+    style: str,
+    platform: str,
+    language: str,
+    output_width: int = 1080,
+    output_height: int = 1350,
+    raw_description: str = "",
+    currency: str = "PKR",
+    original_price: Optional[float] = None,
+    discounted_price: Optional[float] = None,
+    logo_path: Optional[Path] = None,
+    brand_name: str = "",
+    accent_color: str = "",
+    product_scale: float = 1.0,
+    product_position: str = "auto",
+    high_res: bool = False,
+    variation_count: int = 3,
+) -> None:
+    existing_job = _read_variation_job(variation_id) or _base_variation_job(
+        variation_id,
+        "processing",
+        f"/static/outputs/{variation_id}_original.png",
+        variation_count,
+        platform,
+        language,
+        output_width,
+        output_height,
+    )
+    created_at = existing_job.get("created_at") or time.time()
+    try:
+        logger.info("Starting multi-variation pipeline for %s (%s variations)", variation_id, variation_count)
+        primary_path = Path(original_paths[0])
+        with Image.open(primary_path) as primary_image:
+            original_img = primary_image.convert("RGBA")
+        cutout_img = remove_background(original_img, session=REMBG_SESSION)
+        cutout_img = select_single_hero_cutout(cutout_img, raw_description)
+        cutout_img = enhance_product_cutout(upscale_small_cutout(refine_cutout(cutout_img)))
+        cutout_filename = f"{variation_id}_cutout.png"
+        cutout_path = OUTPUT_DIR / cutout_filename
+        cutout_img.save(cutout_path, format="PNG")
+
+        product_analysis = None
+        try:
+            product_analysis = analyze_product(
+                [str(path) for path in original_paths],
+                raw_description=raw_description,
+            )
+        except Exception as exc:
+            logger.warning("Product analysis failed for variation job %s: %s", variation_id, exc)
+
+        identity = resolve_product_identity(
+            product_name,
+            product_analysis,
+            user_brand=brand_name,
+            raw_description=raw_description,
+        )
+        if identity.get("brand_conflict_detected"):
+            logger.warning(
+                "Brand conflict resolved for variation job %s: conflict=%s authoritative=%s",
+                variation_id,
+                identity.get("conflict_terms"),
+                identity.get("authoritative_brand"),
+            )
+        display_name = str(identity.get("display_name") or product_name)
+        pricing = build_pricing(original_price, discounted_price, currency)
+        template_key = normalize_style_key(style, product_analysis)
+
+        base_copy = generate_ai_ad_copy(
+            display_name=display_name,
+            template_key=template_key,
+            platform=platform,
+            language=language,
+            raw_description=raw_description,
+            product_analysis=product_analysis,
+            pricing=pricing,
+            is_interactive=False,
+            product_identity=identity,
+        )
+
+        from .ai.creative_director_func import creative_director
+        from .ai.multi_variation import (
+            VARIATION_STYLES,
+            generate_multi_variation_advertisements,
+            select_variation_styles,
+        )
+
+        director_output = creative_director(
+            image_paths=[str(p) for p in original_paths],
+            raw_description=raw_description,
+            platform=platform,
+            language=language,
+            product_analysis=product_analysis,
+            product_identity=identity,
+        )
+
+        styles = select_variation_styles(director_output, variation_count)
+        if template_key in VARIATION_STYLES:
+            styles = [template_key] + [item for item in styles if item != template_key]
+            styles = styles[:variation_count]
+
+        logo_img = None
+        if logo_path is not None:
+            try:
+                with Image.open(logo_path) as logo_file:
+                    logo_img = logo_file.convert("RGBA")
+                bbox = logo_img.getchannel("A").getbbox()
+                if bbox:
+                    logo_img = logo_img.crop(bbox)
+            except Exception as exc:
+                logger.warning("Could not load logo for variation job %s: %s", variation_id, exc)
+
+        high_res_flag = bool(high_res)
+
+        def export_writer(prefix: str, image: Image.Image):
+            return _save_exports(prefix, image, high_res_flag)
+
+        progress_callback = _variation_progress_callback(variation_id)
+
+        results = generate_multi_variation_advertisements(
+            job_id=variation_id,
+            cutout_img=cutout_img,
+            identity=identity,
+            director_output=director_output,
+            base_copy=base_copy,
+            width=output_width,
+            height=output_height,
+            platform=platform,
+            language=language,
+            pricing=pricing,
+            variation_count=variation_count,
+            logo_img=logo_img,
+            accent_color=accent_color or None,
+            product_scale=product_scale,
+            product_position=product_position,
+            styles=styles,
+            export_writer=export_writer,
+            progress_callback=progress_callback,
+        )
+
+        done_count = sum(1 for item in results if item.get("status") == "done")
+        warnings: List[str] = []
+        if identity.get("brand_conflict_detected"):
+            authoritative = identity.get("authoritative_brand") or display_name
+            warnings.append(
+                f"Conflicting brand input was resolved to visible product brand '{authoritative}'."
+            )
+        for item in results:
+            for warning in item.get("warnings") or []:
+                if warning not in warnings:
+                    warnings.append(warning)
+
+        job = _base_variation_job(
+            variation_id,
+            "done" if done_count > 0 else "error",
+            f"/static/outputs/{variation_id}_original.png",
+            variation_count,
+            platform,
+            language,
+            output_width,
+            output_height,
+            created_at,
+        )
+        job.update(
+            {
+                "cutout_url": f"/static/outputs/{cutout_filename}",
+                "identity": _identity_public(identity, display_name),
+                "variations": results,
+                "warnings": warnings,
+                "error": None if done_count > 0 else "All variation renders failed.",
+                "_context": {
+                    "cutout_path": str(cutout_path),
+                    "logo_path": str(logo_path) if logo_path is not None else None,
+                    "product_name": product_name,
+                    "display_name": display_name,
+                    "raw_description": raw_description,
+                    "currency": currency,
+                    "pricing": pricing,
+                    "identity": identity,
+                    "base_copy": base_copy,
+                    "director": director_output.model_dump(mode="json"),
+                    "accent_color": accent_color,
+                    "product_scale": product_scale,
+                    "product_position": product_position,
+                    "high_res": high_res_flag,
+                    "width": output_width,
+                    "height": output_height,
+                    "platform": platform,
+                    "language": language,
+                    "variation_count": variation_count,
+                    "template_key": template_key,
+                },
+            }
+        )
+        _write_variation_job(variation_id, job)
+        logger.info("Multi-variation pipeline completed for %s (%s/%s done)", variation_id, done_count, len(results))
+    except Exception as exc:
+        logger.error("Multi-variation pipeline failed for %s: %s", variation_id, exc, exc_info=True)
+        error_job = _base_variation_job(
+            variation_id,
+            "error",
+            f"/static/outputs/{variation_id}_original.png",
+            variation_count,
+            platform,
+            language,
+            output_width,
+            output_height,
+            created_at,
+        )
+        error_job["error"] = str(exc)[:500]
+        _write_variation_job(variation_id, error_job)
+
+
+def run_variation_regenerate(
+    variation_id: str,
+    variation_index: int,
+    overrides: Dict[str, Any],
+) -> None:
+    job = _read_variation_job(variation_id)
+    if job is None:
+        return
+    try:
+        from .ai.creative_director import CreativeDirectorOutput
+        from .ai.multi_variation import render_single_variation
+
+        context = job.get("_context") or {}
+        variations = job.get("variations") or []
+        if not (0 <= variation_index < len(variations)):
+            raise ValueError("Variation index out of range.")
+        existing_item = variations[variation_index] or {}
+        cutout_path = Path(context.get("cutout_path") or (OUTPUT_DIR / f"{variation_id}_cutout.png"))
+        with Image.open(cutout_path) as cutout_file:
+            cutout_img = cutout_file.convert("RGBA")
+        logo_img = None
+        logo_path_value = context.get("logo_path")
+        if logo_path_value:
+            try:
+                with Image.open(Path(logo_path_value)) as logo_file:
+                    logo_img = logo_file.convert("RGBA")
+                bbox = logo_img.getchannel("A").getbbox()
+                if bbox:
+                    logo_img = logo_img.crop(bbox)
+            except Exception:
+                logo_img = None
+
+        director_output = CreativeDirectorOutput.model_validate(context.get("director") or {})
+        style = str(overrides.get("style") or existing_item.get("style") or "premium_studio")
+        if style not in {
+            "luxury",
+            "premium_studio",
+            "minimalist",
+            "ecommerce",
+            "bold_promo",
+            "seasonal",
+            "social",
+            "lifestyle",
+        }:
+            style = "premium_studio"
+        total_variations = int(job.get("variation_count") or len(variations) or 3)
+        width = int(context.get("width") or job.get("width") or 1080)
+        height = int(context.get("height") or job.get("height") or 1350)
+        accent_color = overrides.get("accent_color")
+        if accent_color is None:
+            accent_color = context.get("accent_color")
+        high_res_flag = bool(context.get("high_res"))
+        copy_overrides = {
+            key: overrides.get(key)
+            for key in ("headline", "supporting_text", "cta", "badge")
+            if overrides.get(key) is not None
+        }
+
+        item = render_single_variation(
+            variation_id=variation_id,
+            variation_index=variation_index,
+            style=style,
+            total_variations=total_variations,
+            cutout_img=cutout_img,
+            identity=context.get("identity") or {},
+            director_output=director_output,
+            base_copy=context.get("base_copy") or {},
+            width=width,
+            height=height,
+            platform=context.get("platform") or job.get("platform") or "instagram_square",
+            language=context.get("language") or job.get("language") or "en",
+            pricing=context.get("pricing"),
+            logo_img=logo_img,
+            accent_color=accent_color or None,
+            product_scale=float(context.get("product_scale") or 1.0),
+            product_position=str(context.get("product_position") or "auto"),
+            copy_overrides=copy_overrides,
+            export_writer=lambda prefix, img: _save_exports(prefix, img, high_res_flag),
+        )
+        if existing_item.get("selected"):
+            item["selected"] = True
+        variations[variation_index] = item
+        job["variations"] = variations
+        done_count = sum(1 for entry in variations if entry.get("status") == "done")
+        job["status"] = "done" if done_count > 0 else "error"
+        job["error"] = None if done_count > 0 else "All variation renders failed."
+        warnings = []
+        for entry in variations:
+            for warning in entry.get("warnings") or []:
+                if warning not in warnings:
+                    warnings.append(warning)
+        job["warnings"] = warnings
+        _write_variation_job(variation_id, job)
+    except Exception as exc:
+        logger.error("Variation regeneration failed for %s#%s: %s", variation_id, variation_index, exc, exc_info=True)
+        job = _read_variation_job(variation_id) or {}
+        variations = job.get("variations") or []
+        if 0 <= variation_index < len(variations):
+            variations[variation_index] = {
+                **(variations[variation_index] or {}),
+                "status": "error",
+                "error": str(exc)[:400],
+            }
+            job["variations"] = variations
+            _write_variation_job(variation_id, job)
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -1226,6 +1762,334 @@ def get_job_status(job_id: str):
             detail="Job ID not found.",
         )
     return job
+
+
+@app.post(
+    "/api/variations/generate",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=VariationGenerateResponse,
+)
+async def generate_variations(
+    background_tasks: BackgroundTasks,
+    file: Optional[UploadFile] = File(default=None),
+    product_images: List[UploadFile] = File(default=[]),
+    logo: Optional[UploadFile] = File(default=None),
+    product_name: str = Form(...),
+    style: str = Form("auto"),
+    template: Optional[str] = Form(None),
+    platform: str = Form("instagram_square"),
+    language: str = Form("en"),
+    raw_description: str = Form(""),
+    currency: str = Form("PKR"),
+    original_price: Optional[str] = Form(None),
+    discounted_price: Optional[str] = Form(None),
+    brand_name: str = Form(""),
+    accent_color: str = Form(""),
+    product_scale: str = Form("1.0"),
+    product_position: str = Form("auto"),
+    custom_width: Optional[int] = Form(None),
+    custom_height: Optional[int] = Form(None),
+    high_res: str = Form("false"),
+    variation_count: str = Form("3"),
+):
+    _cleanup_expired_jobs()
+    product_name = (product_name or "").strip()
+    if not product_name:
+        raise HTTPException(status_code=400, detail="Product name is required.")
+    if len(product_name) > 140:
+        raise HTTPException(status_code=400, detail="Product name must be 140 characters or fewer.")
+
+    requested_style = (template if template is not None else style) or "auto"
+    requested_style = str(requested_style).strip().lower()
+    platform = (platform or "instagram_square").strip().lower()
+    language = (language or "en").strip().lower()
+    if requested_style not in VALID_STYLE_INPUTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported template/style: {requested_style}.")
+    if platform not in PLATFORMS:
+        raise HTTPException(status_code=400, detail=f"Unsupported platform: {platform}.")
+    if language not in LANGUAGES:
+        raise HTTPException(status_code=400, detail=f"Unsupported language: {language}.")
+
+    try:
+        count = int(str(variation_count).strip() or "3")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Variation count must be 3, 4, or 5.") from exc
+    if count < 3 or count > 5:
+        raise HTTPException(status_code=400, detail="Variation count must be between 3 and 5.")
+
+    try:
+        output_width, output_height, _ = _resolve_dimensions(platform, custom_width, custom_height)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        parsed_original = parse_price(original_price, "Original price")
+        parsed_discounted = parse_price(discounted_price, "Discounted price")
+        build_pricing(parsed_original, parsed_discounted, currency)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        parsed_scale = float(str(product_scale).strip() or "1.0")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Product scale must be a number between 0.7 and 1.15.") from exc
+    if not (0.7 <= parsed_scale <= 1.15):
+        raise HTTPException(status_code=400, detail="Product scale must be between 0.7 and 1.15.")
+
+    product_position = (product_position or "auto").strip().lower()
+    if product_position not in PRODUCT_POSITIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported product position: {product_position}.")
+
+    brand_name = (brand_name or "").strip()
+    if len(brand_name) > 64:
+        raise HTTPException(status_code=400, detail="Brand name must be 64 characters or fewer.")
+
+    accent_color = (accent_color or "").strip()
+    if accent_color and not re.fullmatch(r"#[0-9a-fA-F]{6}", accent_color):
+        raise HTTPException(status_code=400, detail="Accent color must be a hex color like #C9A45C.")
+
+    product_uploads = [
+        upload
+        for upload in (product_images or [])
+        if upload is not None and (upload.filename or upload.content_type)
+    ]
+    if not product_uploads and file is not None and (file.filename or file.content_type):
+        product_uploads = [file]
+    if not product_uploads:
+        raise HTTPException(status_code=400, detail="Upload at least one product image.")
+    if len(product_uploads) > MAX_PRODUCT_IMAGES:
+        raise HTTPException(status_code=400, detail=f"Upload at most {MAX_PRODUCT_IMAGES} product images.")
+
+    variation_id = str(uuid.uuid4())
+    original_paths: List[Path] = []
+    for index, upload in enumerate(product_uploads):
+        image = await _read_validated_image(upload, f"Product image {index + 1}")
+        filename = f"{variation_id}_original.png" if index == 0 else f"{variation_id}_original_{index + 1}.png"
+        path = OUTPUT_DIR / filename
+        image.save(path, format="PNG")
+        original_paths.append(path)
+
+    logo_path: Optional[Path] = None
+    if logo is not None and (logo.filename or logo.content_type):
+        logo_image = await _read_validated_image(logo, "Brand logo")
+        logo_path = OUTPUT_DIR / f"{variation_id}_logo.png"
+        logo_image.save(logo_path, format="PNG")
+
+    original_url = f"/static/outputs/{variation_id}_original.png"
+    _prune_finished_jobs(MAX_JOBS)
+    _write_variation_job(
+        variation_id,
+        _base_variation_job(
+            variation_id,
+            "processing",
+            original_url,
+            count,
+            platform,
+            language,
+            output_width,
+            output_height,
+        ),
+    )
+    background_tasks.add_task(
+        run_multi_variation_pipeline,
+        variation_id=variation_id,
+        original_paths=original_paths,
+        product_name=product_name,
+        style=requested_style,
+        platform=platform,
+        language=language,
+        output_width=output_width,
+        output_height=output_height,
+        raw_description=(raw_description or "").strip(),
+        currency=(currency or "PKR").strip().upper() or "PKR",
+        original_price=parsed_original,
+        discounted_price=parsed_discounted,
+        logo_path=logo_path,
+        brand_name=brand_name,
+        accent_color=accent_color,
+        product_scale=parsed_scale,
+        product_position=product_position,
+        high_res=_parse_bool(high_res),
+        variation_count=count,
+    )
+    return {"variation_id": variation_id, "status": "processing"}
+
+
+@app.get("/api/variations/{variation_id}", response_model=VariationJobResponse)
+def get_variation_job(variation_id: str):
+    job = _read_variation_job(variation_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Variation job ID not found.")
+    return job
+
+
+@app.post("/api/variations/{variation_id}/regenerate")
+def regenerate_variation(variation_id: str, request: RegenerateVariationRequest, background_tasks: BackgroundTasks):
+    job = _read_variation_job(variation_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Variation job ID not found.")
+    variations = job.get("variations") or []
+    index = request.variation_index
+    if not (0 <= index < len(variations)):
+        raise HTTPException(status_code=400, detail="Variation index is out of range.")
+
+    overrides: Dict[str, Any] = {}
+    if request.style is not None:
+        style_value = str(request.style).strip().lower()
+        if style_value in TEMPLATE_ALIASES:
+            style_value = TEMPLATE_ALIASES[style_value]
+        if style_value not in TEMPLATE_KEYS:
+            raise HTTPException(status_code=400, detail=f"Unsupported template style: {request.style}.")
+        overrides["style"] = style_value
+    for key in ("headline", "supporting_text", "cta", "badge"):
+        value = getattr(request, key)
+        if value is not None:
+            value = str(value).strip()
+            if len(value) > 240:
+                raise HTTPException(status_code=400, detail=f"{key.replace('_', ' ').title()} is too long.")
+            overrides[key] = value
+    if request.accent_color is not None:
+        accent_value = str(request.accent_color).strip()
+        if accent_value and not re.fullmatch(r"#[0-9a-fA-F]{6}", accent_value):
+            raise HTTPException(status_code=400, detail="Accent color must be a hex color like #C9A45C.")
+        overrides["accent_color"] = accent_value
+
+    item = variations[index] or {}
+    item["status"] = "rendering"
+    item["error"] = None
+    variations[index] = item
+    job["variations"] = variations
+    job["status"] = "processing"
+    _write_variation_job(variation_id, job)
+    background_tasks.add_task(run_variation_regenerate, variation_id, index, overrides)
+    return {"variation_id": variation_id, "variation_index": index, "status": "processing"}
+
+
+@app.post("/api/variations/{variation_id}/select", response_model=VariationJobResponse)
+def select_variation(variation_id: str, request: SelectVariationRequest):
+    job = _read_variation_job(variation_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Variation job ID not found.")
+    variations = job.get("variations") or []
+    index = request.variation_index
+    if not (0 <= index < len(variations)):
+        raise HTTPException(status_code=400, detail="Variation index is out of range.")
+    if (variations[index] or {}).get("status") != "done":
+        raise HTTPException(status_code=400, detail="Only a completed variation can be selected.")
+    for idx, item in enumerate(variations):
+        if isinstance(item, dict):
+            item["selected"] = idx == index
+    job["variations"] = variations
+    job["selected_variation_index"] = index
+    _write_variation_job(variation_id, job)
+    return job
+
+
+@app.post("/api/creative/analyze")
+async def creative_analyze(
+    file: Optional[UploadFile] = File(default=None),
+    product_images: List[UploadFile] = File(default=[]),
+    product_name: str = Form(...),
+    style: str = Form("auto"),
+    template: Optional[str] = Form(None),
+    platform: str = Form("instagram_square"),
+    language: str = Form("en"),
+    raw_description: str = Form(""),
+    brand_name: str = Form(""),
+):
+    product_name = (product_name or "").strip()
+    if not product_name:
+        raise HTTPException(status_code=400, detail="Product name is required.")
+    if len(product_name) > 140:
+        raise HTTPException(status_code=400, detail="Product name must be 140 characters or fewer.")
+    requested_style = (template if template is not None else style) or "auto"
+    requested_style = str(requested_style).strip().lower()
+    platform = (platform or "instagram_square").strip().lower()
+    language = (language or "en").strip().lower()
+    if requested_style not in VALID_STYLE_INPUTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported template/style: {requested_style}.")
+    if platform not in PLATFORMS:
+        raise HTTPException(status_code=400, detail=f"Unsupported platform: {platform}.")
+    if language not in LANGUAGES:
+        raise HTTPException(status_code=400, detail=f"Unsupported language: {language}.")
+    brand_name = (brand_name or "").strip()
+    if len(brand_name) > 64:
+        raise HTTPException(status_code=400, detail="Brand name must be 64 characters or fewer.")
+
+    product_uploads = [
+        upload
+        for upload in (product_images or [])
+        if upload is not None and (upload.filename or upload.content_type)
+    ]
+    if not product_uploads and file is not None and (file.filename or file.content_type):
+        product_uploads = [file]
+    if not product_uploads:
+        raise HTTPException(status_code=400, detail="Upload at least one product image.")
+    if len(product_uploads) > MAX_PRODUCT_IMAGES:
+        raise HTTPException(status_code=400, detail=f"Upload at most {MAX_PRODUCT_IMAGES} product images.")
+
+    warnings: List[str] = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        temp_paths: List[Path] = []
+        for index, upload in enumerate(product_uploads):
+            image = await _read_validated_image(upload, f"Product image {index + 1}")
+            path = Path(tmpdir) / f"product_{index + 1}.png"
+            image.save(path, format="PNG")
+            temp_paths.append(path)
+
+        product_analysis: Optional[Dict[str, Any]] = None
+        try:
+            product_analysis = analyze_product(
+                [str(path) for path in temp_paths],
+                raw_description=(raw_description or "").strip(),
+            )
+        except Exception as exc:
+            logger.warning("Creative analysis failed: %s", exc)
+            warnings.append("Automatic product analysis was unavailable; rule-based creative guidance was used.")
+
+        identity = resolve_product_identity(
+            product_name,
+            product_analysis,
+            user_brand=brand_name,
+            raw_description=(raw_description or "").strip(),
+        )
+        if identity.get("brand_conflict_detected"):
+            authoritative = identity.get("authoritative_brand") or product_name
+            warnings.append(
+                f"Conflicting brand input was resolved to visible product brand '{authoritative}'."
+            )
+
+        try:
+            from .ai.creative_director_func import creative_director
+            from .ai.multi_variation import select_variation_styles
+
+            director_output = creative_director(
+                image_paths=[str(path) for path in temp_paths],
+                raw_description=(raw_description or "").strip(),
+                platform=platform,
+                language=language,
+                product_analysis=product_analysis,
+                product_identity=identity,
+            )
+            suggested_styles = select_variation_styles(director_output, 5)
+        except Exception as exc:
+            logger.error("Creative director failed: %s", exc, exc_info=True)
+            raise HTTPException(status_code=500, detail="Creative direction could not be generated.") from exc
+
+    display_name = str(identity.get("display_name") or product_name)
+    return {
+        "analysis": product_analysis,
+        "identity": {
+            **_identity_public(identity, display_name),
+            "forbidden_brands": identity.get("forbidden_brands") or [],
+        },
+        "creative_brief": director_output.model_dump(mode="json"),
+        "recommended_style": director_output.advertising_strategy.recommended_style,
+        "suggested_styles": suggested_styles,
+        "confidence_score": director_output.confidence_score,
+        "uncertainties": director_output.uncertainties,
+        "warnings": warnings,
+    }
 
 
 @app.post("/api/lifestyle-image")

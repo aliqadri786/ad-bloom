@@ -109,6 +109,117 @@ type JobResponse = {
   error?: string | null;
 };
 
+type VariationQuantity = 1 | 3 | 5;
+
+type VariationItem = {
+  variation_index: number;
+  variation_id?: string | null;
+  style?: string | null;
+  template?: string | null;
+  template_label?: string | null;
+  style_label?: string | null;
+  concept?: string | null;
+  explanation?: string | null;
+  visual_mood?: string | null;
+  color_palette?: string[] | null;
+  composition?: string | null;
+  typography?: string | null;
+  product_preservation?: string | null;
+  headline?: string | null;
+  supporting_text?: string | null;
+  cta?: string | null;
+  badge?: string | null;
+  discount_badge?: string | null;
+  caption?: string | null;
+  status: string;
+  error?: string | null;
+  quality_score?: number | null;
+  width?: number | null;
+  height?: number | null;
+  mode?: string | null;
+  ad_url?: string | null;
+  ad_jpeg_url?: string | null;
+  high_res_url?: string | null;
+  high_res_jpeg_url?: string | null;
+  exports?: ExportFormat[] | null;
+  validation?: ValidationReport | null;
+  selected?: boolean;
+  warnings?: string[] | null;
+};
+
+type VariationJob = {
+  variation_id: string;
+  status: string;
+  variation_count: number;
+  platform?: string | null;
+  language?: string | null;
+  width?: number | null;
+  height?: number | null;
+  original_url?: string | null;
+  cutout_url?: string | null;
+  identity?: JobIdentity | null;
+  selected_variation_index?: number | null;
+  variations?: VariationItem[] | null;
+  warnings?: string[] | null;
+  error?: string | null;
+  created_at?: number | null;
+};
+
+type CreativeAnalysis = {
+  analysis?: {
+    product_type?: string | null;
+    visible_brand?: string | null;
+    brand_confidence?: number | null;
+    visible_text?: unknown;
+    key_features?: string[] | null;
+    materials?: string[] | null;
+    colors?: string[] | null;
+    physical_details?: string | null;
+    target_audience?: string | null;
+    suggested_keywords?: string[] | null;
+    visual_notes?: string | null;
+    suggested_lifestyle_scene?: string | null;
+  } | null;
+  identity?: (JobIdentity & { forbidden_brands?: string[] | null }) | null;
+  creative_brief?: {
+    product_analysis?: {
+      product_type?: string | null;
+      brand?: string | null;
+      brand_confidence?: number | null;
+      main_colors?: string[] | null;
+      materials?: string[] | null;
+      key_features?: string[] | null;
+      visible_text?: string[] | null;
+      target_audience_guess?: string | null;
+    } | null;
+    advertising_strategy?: {
+      recommended_style?: string | null;
+      target_audience?: string | null;
+      advertising_objective?: string | null;
+      visual_mood?: string | null;
+      color_palette?: string[] | null;
+      background_concept?: string | null;
+      lighting_direction?: string | null;
+      composition_direction?: string | null;
+      typography_direction?: string | null;
+      recommended_headline?: string | null;
+      supporting_copy?: string | null;
+      cta_recommendation?: string | null;
+      recommended_formats?: string[] | null;
+      creative_variations?: string | string[] | null;
+      product_preservation_requirements?: string | null;
+    } | null;
+    creative_brief?: unknown;
+    confidence_score?: number | null;
+    uncertainties?: string[] | null;
+  } | null;
+  recommended_style?: string | null;
+  suggested_styles?: string[] | null;
+  confidence_score?: number | null;
+  uncertainties?: string[] | null;
+  warnings?: string[] | null;
+};
+
 type SavedDraft = {
   version: 1;
   productName?: string;
@@ -124,6 +235,7 @@ type SavedDraft = {
   originalPrice?: string;
   discountedPrice?: string;
   isInteractive?: boolean;
+  variationQuantity?: number;
   style?: string;
   platform?: string;
   language?: string;
@@ -242,6 +354,14 @@ const LANGUAGES: { key: LanguageKey; label: string }[] = [
   { key: "bilingual", label: "Urdu + English Bilingual" },
 ];
 
+const VARIATION_OPTIONS: { value: VariationQuantity; label: string; hint: string }[] = [
+  { value: 1, label: "Single", hint: "One polished ad, fastest turnaround." },
+  { value: 3, label: "3 Variations", hint: "Three distinct art directions to compare." },
+  { value: 5, label: "5 Variations", hint: "A full spread of five distinct styles." },
+];
+
+const VARIATION_STYLE_OPTIONS = STYLES.filter((item) => item.key !== "auto");
+
 const PROGRESS_STEPS = [
   "Uploading your product photos…",
   "Refining the background removal and product edges…",
@@ -252,6 +372,8 @@ const PROGRESS_STEPS = [
 
 const inputClass =
   "w-full rounded-xl border border-slate-700/80 bg-slate-950/60 px-3.5 py-2.5 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-400/15";
+const compactInputClass =
+  "w-full rounded-lg border border-slate-700/80 bg-slate-950/60 px-2 py-1.5 text-[11px] text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-400/15";
 const labelClass = "mb-1.5 block text-[11px] font-semibold uppercase tracking-[.14em] text-slate-400";
 const panelClass = "rounded-2xl border border-slate-800/80 bg-slate-900/55 backdrop-blur";
 const subPanelClass = "rounded-xl border border-slate-800 bg-slate-950/50 p-4";
@@ -348,6 +470,36 @@ function absoluteUrl(url?: string | null) {
   return `${API_URL}${url.startsWith("/") ? url : `/${url}`}`;
 }
 
+function paletteColor(value: string) {
+  const trimmed = (value || "").trim();
+  if (/^#?[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  }
+  const lower = trimmed.toLowerCase();
+  const known: [string, string][] = [
+    ["rose gold", "#b76e79"],
+    ["gold", "#d4af37"],
+    ["black", "#111827"],
+    ["white", "#f8fafc"],
+    ["silver", "#c0c0c0"],
+    ["grey", "#9ca3af"],
+    ["gray", "#9ca3af"],
+    ["blue", "#60a5fa"],
+    ["green", "#34d399"],
+    ["red", "#f87171"],
+    ["pink", "#f472b6"],
+    ["brown", "#a16207"],
+    ["beige", "#e7d8c9"],
+    ["purple", "#a78bfa"],
+    ["orange", "#fb923c"],
+    ["yellow", "#facc15"],
+  ];
+  for (const [needle, color] of known) {
+    if (lower.includes(needle)) return color;
+  }
+  return "#64748b";
+}
+
 export default function Home() {
   const [productImages, setProductImages] = useState<PickedImage[]>([]);
   const [referenceImages, setReferenceImages] = useState<PickedImage[]>([]);
@@ -370,6 +522,22 @@ export default function Home() {
   const [style, setStyle] = useState<StyleKey>("auto");
   const [platform, setPlatform] = useState<PlatformKey>("instagram_square");
   const [language, setLanguage] = useState<LanguageKey>("en");
+  const [variationQuantity, setVariationQuantity] = useState<VariationQuantity>(3);
+  const [creativeAnalysis, setCreativeAnalysis] = useState<CreativeAnalysis | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [creativeError, setCreativeError] = useState<string | null>(null);
+  const [variationJob, setVariationJob] = useState<VariationJob | null>(null);
+  const [variationError, setVariationError] = useState<string | null>(null);
+  const [regeneratingIndex, setRegeneratingIndex] = useState<number | null>(null);
+  const [variationView, setVariationView] = useState<"gallery" | "compare">("gallery");
+  const [editingVariation, setEditingVariation] = useState<number | null>(null);
+  const [variationDraft, setVariationDraft] = useState<{
+    style: string;
+    headline: string;
+    supporting_text: string;
+    cta: string;
+    badge: string;
+  }>({ style: "premium_studio", headline: "", supporting_text: "", cta: "", badge: "" });
   const [busy, setBusy] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -406,6 +574,8 @@ export default function Home() {
   const controlsScrollRef = useRef<HTMLDivElement>(null);
   const urlsRef = useRef<Set<string>>(new Set());
   const runTokenRef = useRef(0);
+  const analyzeTokenRef = useRef(0);
+  const variationTokenRef = useRef(0);
   const productDragDepth = useRef(0);
   const referenceDragDepth = useRef(0);
   const skipDraftSaveRef = useRef(true);
@@ -448,6 +618,9 @@ export default function Home() {
         const restoredPlatform = draft.platform ? LEGACY_PLATFORM_MAP[draft.platform] ?? draft.platform : "instagram_square";
         if (PLATFORMS.some((item) => item.key === restoredPlatform)) setPlatform(restoredPlatform as PlatformKey);
         if (LANGUAGES.some((item) => item.key === draft.language)) setLanguage(draft.language as LanguageKey);
+        if (draft.variationQuantity === 1 || draft.variationQuantity === 3 || draft.variationQuantity === 5) {
+          setVariationQuantity(draft.variationQuantity);
+        }
         if (typeof draft.jobId === "string") setJobId(draft.jobId);
 
         const savedResult =
@@ -505,6 +678,7 @@ export default function Home() {
           originalPrice,
           discountedPrice,
           isInteractive,
+          variationQuantity,
           style,
           platform,
           language,
@@ -536,6 +710,7 @@ export default function Home() {
     originalPrice,
     discountedPrice,
     isInteractive,
+    variationQuantity,
     style,
     platform,
     language,
@@ -789,6 +964,23 @@ export default function Home() {
   const displayHashtags = result?.hashtags ?? [];
   const displayKeywords = result?.seo_keywords ?? [];
 
+  const creativeStrategy = creativeAnalysis?.creative_brief?.advertising_strategy;
+  const creativeProduct = creativeAnalysis?.creative_brief?.product_analysis;
+  const creativeRecommended = creativeAnalysis?.recommended_style || creativeStrategy?.recommended_style;
+  const creativePalette = creativeStrategy?.color_palette ?? creativeProduct?.main_colors ?? [];
+  const creativeFeatures = creativeProduct?.key_features ?? [];
+  const creativeSuggested = creativeAnalysis?.suggested_styles ?? [];
+  const variationDoneCount = (variationJob?.variations ?? []).filter((item) => item.status === "done").length;
+  const variationTotalCount = variationJob?.variation_count || variationQuantity;
+  const selectedVariationIndex =
+    variationJob?.selected_variation_index ??
+    (variationJob?.variations ?? []).find((item) => item.selected)?.variation_index ??
+    null;
+  const applySuggestedStyle = (key: string) => {
+    if (STYLES.some((item) => item.key === key)) setStyle(key as StyleKey);
+  };
+  const generateLabel = variationQuantity > 1 ? `Generate ${variationQuantity} Variations` : "Generate Ad";
+
   const hasCopyEdits =
     Boolean(result) &&
     (headline !== (result?.headline ?? "") ||
@@ -887,8 +1079,230 @@ export default function Home() {
     setProfessionalDescription(result.professional_description ?? "");
   };
 
+  const syncResultFromVariation = (job: VariationJob, preferredIndex?: number) => {
+    const variations = job.variations ?? [];
+    let index = preferredIndex;
+    if (index == null) index = job.selected_variation_index ?? undefined;
+    if (index == null) index = variations.find((item) => item.selected)?.variation_index;
+    if (index == null) index = variations.find((item) => item.status === "done")?.variation_index;
+    if (index == null) return;
+    const item = variations.find((entry) => entry.variation_index === index) ?? variations[index];
+    if (!item || item.status !== "done" || !item.ad_url) return;
+
+    const conflictWarnings = job.identity?.brand_conflict_detected
+      ? [
+          `Conflicting brand input was resolved to visible product brand '${
+            job.identity.authoritative_brand || job.identity.display_name || "the visible product"
+          }'.`,
+        ]
+      : [];
+    const warnings = Array.from(
+      new Set([...(job.warnings ?? []), ...conflictWarnings, ...(item.warnings ?? [])]),
+    );
+
+    setResult({
+      status: "done",
+      original_url: job.original_url,
+      cutout_url: job.cutout_url,
+      ad_url: item.ad_url,
+      ad_jpeg_url: item.ad_jpeg_url,
+      high_res_url: item.high_res_url,
+      high_res_jpeg_url: item.high_res_jpeg_url,
+      exports: item.exports,
+      headline: item.headline,
+      supporting_text: item.supporting_text,
+      caption: item.caption,
+      cta: item.cta,
+      badge: item.badge,
+      discount_badge: item.discount_badge,
+      template: item.style,
+      template_label:
+        item.style_label || TEMPLATE_LABELS[item.style ?? ""] || item.template_label || "Custom template",
+      mode: item.mode,
+      width: item.width,
+      height: item.height,
+      validation: item.validation,
+      identity: job.identity ?? null,
+      warnings,
+      ai_warnings: [],
+      error: null,
+    });
+    setHeadline(item.headline ?? "");
+    setCaption(item.caption ?? "");
+    setProfessionalDescription("");
+    setCompareValue(50);
+    setAiWarningDismissed(false);
+  };
+
+  const handleAnalyzeCreative = async () => {
+    const nextErrors: { images?: string; productName?: string } = {};
+    if (!productImages.length) nextErrors.images = "Add at least one product photo before analyzing.";
+    if (!productName.trim()) nextErrors.productName = "Enter a product name before analyzing.";
+    if (nextErrors.images || nextErrors.productName) {
+      setFieldErrors(nextErrors);
+      setCreativeError(nextErrors.images || nextErrors.productName || null);
+      if (nextErrors.images) {
+        scrollToField(productSectionRef.current, productUploadButtonRef.current);
+      } else {
+        scrollToField(productNameRef.current, productNameRef.current);
+      }
+      return;
+    }
+    setFieldErrors({});
+    setCreativeError(null);
+    const token = ++analyzeTokenRef.current;
+    setAnalyzing(true);
+    try {
+      const formData = new FormData();
+      productImages.forEach((item, index) => {
+        formData.append("product_images", item.file, item.file.name);
+        if (index === 0) formData.append("file", item.file, item.file.name);
+      });
+      formData.append("product_name", productName.trim());
+      formData.append("raw_description", rawDescription.trim());
+      formData.append("brand_name", brandName.trim());
+      formData.append("style", style);
+      formData.append("template", style);
+      formData.append("platform", platform);
+      formData.append("language", language);
+      const response = await fetch(`${API_URL}/api/creative/analyze`, { method: "POST", body: formData });
+      const payload = (await response.json().catch(() => ({}))) as CreativeAnalysis & { detail?: string };
+      if (analyzeTokenRef.current !== token) return;
+      if (!response.ok) {
+        throw new Error(payload.detail || `Creative analysis failed (${response.status})`);
+      }
+      setCreativeAnalysis(payload);
+    } catch (analyzeError) {
+      if (analyzeTokenRef.current === token) {
+        setCreativeError(
+          analyzeError instanceof Error ? analyzeError.message : "Creative analysis failed. Please try again.",
+        );
+      }
+    } finally {
+      if (analyzeTokenRef.current === token) setAnalyzing(false);
+    }
+  };
+
+  const handleSelectVariation = async (index: number) => {
+    if (!variationJob || regeneratingIndex !== null) return;
+    const item = (variationJob.variations ?? [])[index];
+    if (!item || item.status !== "done") return;
+    setVariationError(null);
+    try {
+      const response = await fetch(`${API_URL}/api/variations/${variationJob.variation_id}/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variation_index: index }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as VariationJob & { detail?: string };
+      if (!response.ok) {
+        throw new Error(payload.detail || `Selection failed (${response.status})`);
+      }
+      setVariationJob(payload);
+      syncResultFromVariation(payload, index);
+    } catch (selectError) {
+      setVariationError(selectError instanceof Error ? selectError.message : "Could not select that variation.");
+    }
+  };
+
+  const beginEditVariation = (item: VariationItem) => {
+    setEditingVariation(item.variation_index);
+    setVariationDraft({
+      style: item.style || "premium_studio",
+      headline: item.headline ?? "",
+      supporting_text: item.supporting_text ?? "",
+      cta: item.cta ?? "",
+      badge: item.badge ?? "",
+    });
+    setVariationError(null);
+  };
+
+  const regenerateVariation = async (
+    index: number,
+    payload: { style: string; headline: string; supporting_text: string; cta: string; badge: string },
+  ) => {
+    if (!variationJob || regeneratingIndex !== null) return;
+    const token = ++variationTokenRef.current;
+    const variationId = variationJob.variation_id;
+    setRegeneratingIndex(index);
+    setVariationError(null);
+    setVariationJob((previous) =>
+      previous
+        ? {
+            ...previous,
+            status: "processing",
+            variations: (previous.variations ?? []).map((item, itemIndex) =>
+              itemIndex === index ? { ...item, status: "rendering", error: null } : item,
+            ),
+          }
+        : previous,
+    );
+    try {
+      const startResponse = await fetch(`${API_URL}/api/variations/${variationId}/regenerate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          variation_index: index,
+          style: payload.style,
+          headline: payload.headline,
+          supporting_text: payload.supporting_text,
+          cta: payload.cta,
+          badge: payload.badge,
+        }),
+      });
+      const startPayload = (await startResponse.json().catch(() => ({}))) as { detail?: string };
+      if (variationTokenRef.current !== token) return;
+      if (!startResponse.ok) {
+        throw new Error(startPayload.detail || `Regeneration failed (${startResponse.status})`);
+      }
+      const startedAt = Date.now();
+      for (;;) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        if (variationTokenRef.current !== token) return;
+        if (Date.now() - startedAt > 180000) throw new Error("Variation regeneration timed out. Please try again.");
+        const jobResponse = await fetch(`${API_URL}/api/variations/${variationId}`, { cache: "no-store" });
+        const job = (await jobResponse.json().catch(() => ({}))) as VariationJob & { detail?: string };
+        if (variationTokenRef.current !== token) return;
+        if (!jobResponse.ok) throw new Error(job.detail || `Variation lookup failed (${jobResponse.status})`);
+        const target = (job.variations ?? [])[index];
+        if (target && target.status === "rendering") {
+          setVariationJob(job);
+          continue;
+        }
+        setVariationJob(job);
+        if (!target || target.status !== "done") {
+          throw new Error(target?.error || job.error || "Variation regeneration failed.");
+        }
+        const selectedIndex =
+          job.selected_variation_index ??
+          (job.variations ?? []).find((item) => item.selected)?.variation_index ??
+          null;
+        if (selectedIndex == null || selectedIndex === index) {
+          syncResultFromVariation(job, index);
+        }
+        setEditingVariation(null);
+        break;
+      }
+    } catch (regenError) {
+      if (variationTokenRef.current === token) {
+        setVariationError(
+          regenError instanceof Error ? regenError.message : "Variation regeneration failed. Please try again.",
+        );
+        try {
+          const refreshResponse = await fetch(`${API_URL}/api/variations/${variationId}`, { cache: "no-store" });
+          if (refreshResponse.ok) setVariationJob((await refreshResponse.json()) as VariationJob);
+        } catch {
+          // Keep the last known job state.
+        }
+      }
+    } finally {
+      if (variationTokenRef.current === token) setRegeneratingIndex(null);
+    }
+  };
+
   const cancelGeneration = () => {
     runTokenRef.current += 1;
+    variationTokenRef.current += 1;
     setBusy(false);
     setJobId(null);
     setStepIndex(0);
@@ -915,6 +1329,16 @@ export default function Home() {
     setStyle("auto");
     setPlatform("instagram_square");
     setLanguage("en");
+    setVariationQuantity(3);
+    setCreativeAnalysis(null);
+    setCreativeError(null);
+    setAnalyzing(false);
+    setVariationJob(null);
+    setVariationError(null);
+    setRegeneratingIndex(null);
+    setEditingVariation(null);
+    setVariationView("gallery");
+    setVariationDraft({ style: "premium_studio", headline: "", supporting_text: "", cta: "", badge: "" });
     setJobId(null);
     setResult(null);
     setHeadline("");
@@ -926,6 +1350,8 @@ export default function Home() {
     setStatusNotice(null);
     urlsRef.current.clear();
     runTokenRef.current += 1;
+    variationTokenRef.current += 1;
+    analyzeTokenRef.current += 1;
   };
 
   const handleGenerate = async () => {
@@ -978,6 +1404,7 @@ export default function Home() {
     setStatusNotice(null);
 
     const token = ++runTokenRef.current;
+    const variationToken = ++variationTokenRef.current;
     setBusy(true);
     setError(null);
     setJobId(null);
@@ -1011,42 +1438,108 @@ export default function Home() {
     if (logoFile) formData.append("logo", logoFile.file, logoFile.file.name);
 
     try {
-      const response = await fetch(`${API_URL}/api/generate`, { method: "POST", body: formData });
-      const payload = (await response.json().catch(() => ({}))) as { job_id?: string; status?: string; detail?: string };
-      if (!response.ok || !payload.job_id) {
-        throw new Error(payload.detail || `Generation failed (${response.status})`);
-      }
-
-      const id = payload.job_id;
-      setJobId(id);
-      const startedAt = Date.now();
-
-      for (let poll = 0; ; poll += 1) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1500));
-        if (runTokenRef.current !== token) return;
-        if (Date.now() - startedAt > 240000) throw new Error("Generation timed out. Please try again.");
-
-        const jobResponse = await fetch(`${API_URL}/api/jobs/${id}`, { cache: "no-store" });
-        const job = (await jobResponse.json()) as JobResponse;
-        if (!jobResponse.ok) throw new Error(job.error || `Job lookup failed (${jobResponse.status})`);
-
-        setStepIndex(Math.min(poll, PROGRESS_STEPS.length - 1));
-
-        if (job.status === "done") {
-          setResult(job);
-          setAiWarningDismissed(false);
-          setHeadline(job.headline ?? "");
-          setCaption(job.caption ?? "");
-          setProfessionalDescription(job.professional_description ?? "");
-          setCompareValue(50);
-          break;
+      if (variationQuantity > 1) {
+        formData.append("variation_count", String(variationQuantity));
+        const response = await fetch(`${API_URL}/api/variations/generate`, { method: "POST", body: formData });
+        const payload = (await response.json().catch(() => ({}))) as {
+          variation_id?: string;
+          detail?: string;
+        };
+        if (!response.ok || !payload.variation_id) {
+          throw new Error(payload.detail || `Generation failed (${response.status})`);
         }
-        if (job.status === "error") {
-          throw new Error(job.error || "The generation pipeline failed.");
+        const id = payload.variation_id;
+        setVariationJob(null);
+        setVariationError(null);
+        setEditingVariation(null);
+        const startedAt = Date.now();
+
+        for (;;) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          if (runTokenRef.current !== token || variationTokenRef.current !== variationToken) return;
+          if (Date.now() - startedAt > 240000) throw new Error("Generation timed out. Please try again.");
+
+          const jobResponse = await fetch(`${API_URL}/api/variations/${id}`, { cache: "no-store" });
+          const job = (await jobResponse.json().catch(() => ({}))) as VariationJob & { detail?: string };
+          if (!jobResponse.ok) {
+            throw new Error(job.detail || `Variation lookup failed (${jobResponse.status})`);
+          }
+          if (runTokenRef.current !== token || variationTokenRef.current !== variationToken) return;
+          setVariationJob(job);
+          const total = Math.max(1, job.variation_count || variationQuantity);
+          const completed = (job.variations ?? []).filter((item) => item.status === "done").length;
+          setStepIndex(Math.min(PROGRESS_STEPS.length - 1, 1 + Math.floor((completed / total) * 3)));
+
+          if (job.status === "done") {
+            let finalJob = job;
+            const targetIndex =
+              job.selected_variation_index ??
+              (job.variations ?? []).find((item) => item.status === "done")?.variation_index;
+            if (targetIndex != null) {
+              try {
+                const selectResponse = await fetch(`${API_URL}/api/variations/${id}/select`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ variation_index: targetIndex }),
+                });
+                if (selectResponse.ok) finalJob = (await selectResponse.json()) as VariationJob;
+              } catch {
+                // Keep the completed job if auto-selection cannot be saved.
+              }
+            }
+            if (runTokenRef.current !== token || variationTokenRef.current !== variationToken) return;
+            setVariationJob(finalJob);
+            syncResultFromVariation(finalJob, targetIndex);
+            setStepIndex(PROGRESS_STEPS.length - 1);
+            break;
+          }
+          if (job.status === "error") {
+            throw new Error(job.error || "The variation pipeline failed.");
+          }
+        }
+      } else {
+        const response = await fetch(`${API_URL}/api/generate`, { method: "POST", body: formData });
+        const payload = (await response.json().catch(() => ({}))) as {
+          job_id?: string;
+          status?: string;
+          detail?: string;
+        };
+        if (!response.ok || !payload.job_id) {
+          throw new Error(payload.detail || `Generation failed (${response.status})`);
+        }
+
+        const id = payload.job_id;
+        setJobId(id);
+        setVariationJob(null);
+        const startedAt = Date.now();
+
+        for (let poll = 0; ; poll += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          if (runTokenRef.current !== token) return;
+          if (Date.now() - startedAt > 240000) throw new Error("Generation timed out. Please try again.");
+
+          const jobResponse = await fetch(`${API_URL}/api/jobs/${id}`, { cache: "no-store" });
+          const job = (await jobResponse.json()) as JobResponse;
+          if (!jobResponse.ok) throw new Error(job.error || `Job lookup failed (${jobResponse.status})`);
+
+          setStepIndex(Math.min(poll, PROGRESS_STEPS.length - 1));
+
+          if (job.status === "done") {
+            setResult(job);
+            setAiWarningDismissed(false);
+            setHeadline(job.headline ?? "");
+            setCaption(job.caption ?? "");
+            setProfessionalDescription(job.professional_description ?? "");
+            setCompareValue(50);
+            break;
+          }
+          if (job.status === "error") {
+            throw new Error(job.error || "The generation pipeline failed.");
+          }
         }
       }
     } catch (generateError) {
-      if (runTokenRef.current === token) {
+      if (runTokenRef.current === token && variationTokenRef.current === variationToken) {
         setError(generateError instanceof Error ? generateError.message : "Something went wrong. Please try again.");
       }
     } finally {
@@ -1747,6 +2240,187 @@ export default function Home() {
               </div>
 
               <div>
+                <SectionLabel
+                  step="AI"
+                  title="Creative Director"
+                  hint={creativeAnalysis ? "Brief ready" : "Optional"}
+                />
+                <div className={subPanelClass}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-slate-200">Product analysis &amp; art direction</p>
+                      <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+                        Reads visible branding, features and recommends the strongest creative direction.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeCreative}
+                      disabled={analyzing || busy}
+                      className={`${focusRing} inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-400/20 disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                      {analyzing ? (
+                        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-emerald-300/30 border-t-emerald-300" />
+                      ) : (
+                        <IconSpark className="h-3.5 w-3.5" />
+                      )}
+                      {analyzing ? "Analyzing…" : creativeAnalysis ? "Re-analyze" : "Analyze"}
+                    </button>
+                  </div>
+
+                  {creativeError && (
+                    <p role="alert" className="mt-2.5 rounded-lg border border-red-400/30 bg-red-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-red-200">
+                      {creativeError}
+                    </p>
+                  )}
+
+                  {!creativeAnalysis && !analyzing && !creativeError && (
+                    <p className="mt-2.5 text-[11px] leading-relaxed text-slate-500">
+                      No brief yet. Analyze this product to see detected brand, features, a recommended style and
+                      suggested art directions. You can still generate without running analysis.
+                    </p>
+                  )}
+
+                  {creativeAnalysis && (
+                    <div className="mt-3 space-y-3">
+                      {creativeAnalysis.identity && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {creativeAnalysis.identity.authoritative_brand && (
+                            <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 font-semibold text-emerald-200">
+                              Brand · {creativeAnalysis.identity.authoritative_brand}
+                            </span>
+                          )}
+                          {creativeAnalysis.identity.brand_source && (
+                            <span className="rounded-full border border-slate-700/80 bg-slate-900/60 px-2 py-0.5 text-slate-400">
+                              {creativeAnalysis.identity.brand_source}
+                            </span>
+                          )}
+                          {creativeAnalysis.identity.brand_conflict_detected && (
+                            <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-amber-200">
+                              Resolved conflict:{" "}
+                              {(creativeAnalysis.identity.conflict_terms ?? []).join(", ") || "conflicting name"} →{" "}
+                              {creativeAnalysis.identity.authoritative_brand || "visible brand"}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {creativeRecommended && (
+                        <div className="rounded-lg border border-emerald-400/25 bg-emerald-400/[0.06] p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[10px] font-semibold uppercase tracking-[.14em] text-emerald-300">
+                              Recommended · {TEMPLATE_LABELS[creativeRecommended] ?? creativeRecommended}
+                            </p>
+                            <span className="rounded-full border border-emerald-400/25 bg-slate-950/40 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
+                              {Math.round((creativeAnalysis.confidence_score ?? 0) * 100)}% confidence
+                            </span>
+                          </div>
+                          {creativeStrategy?.visual_mood && (
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                              Mood · {creativeStrategy.visual_mood}
+                            </p>
+                          )}
+                          {creativePalette.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              {creativePalette.slice(0, 5).map((color, colorIndex) => (
+                                <span
+                                  key={`${color}-${colorIndex}`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950/40 px-1.5 py-0.5 text-[10px] text-slate-300"
+                                >
+                                  <span
+                                    className="h-2 w-2 rounded-full border border-white/20"
+                                    style={{ backgroundColor: paletteColor(color) }}
+                                  />
+                                  {color}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => applySuggestedStyle(creativeRecommended)}
+                              className={`${focusRing} rounded-lg bg-emerald-400 px-2 py-1 text-[10px] font-bold text-slate-950 transition hover:bg-emerald-300`}
+                            >
+                              Use recommended style
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {(creativeProduct?.product_type || creativeProduct?.brand || creativeFeatures.length > 0) && (
+                        <div className="space-y-1 text-[11px] leading-relaxed text-slate-400">
+                          {(creativeProduct?.product_type || creativeProduct?.brand) && (
+                            <p>
+                              <span className="font-semibold uppercase tracking-[.12em] text-slate-500">Product · </span>
+                              <span className="text-slate-200">
+                                {[creativeProduct?.product_type, creativeProduct?.brand].filter(Boolean).join(" · ")}
+                              </span>
+                            </p>
+                          )}
+                          {creativeFeatures.length > 0 && (
+                            <p>
+                              <span className="font-semibold uppercase tracking-[.12em] text-slate-500">Features · </span>
+                              <span className="text-slate-200">{creativeFeatures.slice(0, 3).join(" • ")}</span>
+                            </p>
+                          )}
+                          {creativeStrategy?.target_audience && (
+                            <p>
+                              <span className="font-semibold uppercase tracking-[.12em] text-slate-500">Audience · </span>
+                              <span className="text-slate-200">{creativeStrategy.target_audience}</span>
+                            </p>
+                          )}
+                          {creativeStrategy?.composition_direction && (
+                            <p>
+                              <span className="font-semibold uppercase tracking-[.12em] text-slate-500">Composition · </span>
+                              <span className="text-slate-200">{creativeStrategy.composition_direction}</span>
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {creativeSuggested.length > 0 && (
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-[.14em] text-slate-500">
+                            Suggested directions
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {creativeSuggested.map((key) => {
+                              const label = TEMPLATE_LABELS[key] ?? key.replace(/_/g, " ");
+                              const active = style === key;
+                              return (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() => applySuggestedStyle(key)}
+                                  className={`${focusRing} rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                                    active
+                                      ? "border-emerald-400/70 bg-emerald-400/15 text-emerald-100"
+                                      : "border-slate-700/80 bg-slate-950/40 text-slate-300 hover:border-slate-500 hover:text-white"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {creativeAnalysis.warnings && creativeAnalysis.warnings.length > 0 && (
+                        <ul className="space-y-1 rounded-lg border border-amber-400/25 bg-amber-400/[0.06] px-2.5 py-2 text-[10px] leading-relaxed text-amber-100/90">
+                          {creativeAnalysis.warnings.map((warning, index) => (
+                            <li key={`${warning}-${index}`}>• {warning}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
                 <SectionLabel step="06" title="Format & language" />
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
@@ -1824,6 +2498,46 @@ export default function Home() {
                 </label>
               </div>
 
+              <div>
+                <SectionLabel
+                  step="07"
+                  title="Ad variations"
+                  hint={variationQuantity > 1 ? `${variationQuantity} art directions` : "Single ad"}
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  {VARIATION_OPTIONS.map((option) => {
+                    const selected = variationQuantity === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={selected}
+                        title={option.hint}
+                        onClick={() => setVariationQuantity(option.value)}
+                        className={`${focusRing} rounded-xl border px-2 py-2.5 text-center transition ${
+                          selected
+                            ? "border-emerald-400/80 bg-emerald-400/10 text-emerald-100 shadow-[0_0_0_1px_rgba(52,211,153,.2)]"
+                            : "border-slate-700/80 bg-slate-950/50 text-slate-300 hover:border-slate-500 hover:text-white"
+                        }`}
+                      >
+                        <span className="block text-[11px] font-semibold">{option.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+                  {VARIATION_OPTIONS.find((option) => option.value === variationQuantity)?.hint} Each variation uses
+                  a distinct template, palette, composition and copy while preserving your exact product pixels in
+                  Studio Mode.
+                </p>
+                {isInteractive && variationQuantity > 1 && (
+                  <p className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-2.5 py-2 text-[10px] leading-relaxed text-amber-200/90">
+                    Multi-variation runs always use Studio Mode so the product stays pixel-faithful. Turn off Human
+                    interaction or choose Single to use Lifestyle Mode.
+                  </p>
+                )}
+              </div>
+
               {error && (
                 <div role="alert" className="rounded-xl border border-red-400/30 bg-red-500/10 px-3.5 py-3 text-xs leading-relaxed text-red-200">
                   {error}
@@ -1898,7 +2612,7 @@ export default function Home() {
                     <span className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/25 via-transparent to-transparent opacity-70" />
                     {busy && <span className="absolute inset-0 animate-shimmer bg-gradient-to-r from-transparent via-white/45 to-transparent" />}
                     <IconSpark className={`relative h-4 w-4 ${busy ? "animate-pulse" : "transition-transform duration-300 group-hover:rotate-12 group-hover:scale-110"}`} />
-                    <span className="relative tracking-tight">{busy ? "Generating…" : "Generate Ad"}</span>
+                    <span className="relative tracking-tight">{busy ? "Generating…" : generateLabel}</span>
                   </button>
                 </div>
               </div>
@@ -1963,6 +2677,429 @@ export default function Home() {
                 </div>
               )}
             </div>
+
+            {variationJob && (
+              <div className="mb-5 rounded-2xl border border-slate-800/80 bg-slate-950/25 p-3 sm:p-4">
+                <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold tracking-tight text-white">
+                      Creative variations
+                      <span className="rounded-full border border-slate-700 bg-slate-900/70 px-2 py-0.5 font-mono text-[10px] font-normal text-slate-400">
+                        {variationDoneCount}/{variationTotalCount} ready
+                      </span>
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                      Compare distinct art directions. Every variation keeps the exact product pixels and detected
+                      brand from your photo.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-950/60 p-0.5">
+                    {(["gallery", "compare"] as const).map((view) => (
+                      <button
+                        key={view}
+                        type="button"
+                        aria-pressed={variationView === view}
+                        onClick={() => setVariationView(view)}
+                        className={`${focusRing} rounded-md px-2.5 py-1 text-[10px] font-semibold capitalize transition ${
+                          variationView === view
+                            ? "bg-emerald-400/15 text-emerald-200"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {view === "gallery" ? "Gallery" : "Compare view"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {variationError && (
+                  <div
+                    role="alert"
+                    className="mb-3 flex items-start justify-between gap-2 rounded-xl border border-red-400/30 bg-red-500/10 px-3 py-2 text-[11px] leading-relaxed text-red-200"
+                  >
+                    <span>{variationError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setVariationError(null)}
+                      className={`${focusRing} shrink-0 rounded px-1 text-slate-400 hover:text-white`}
+                      aria-label="Dismiss variation error"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  className={`grid gap-3 ${
+                    variationView === "compare" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"
+                  }`}
+                >
+                  {Array.from({ length: variationTotalCount }).map((_, index) => {
+                    const item = (variationJob.variations ?? [])[index];
+                    const status = item?.status ?? "pending";
+                    const isSelected = selectedVariationIndex === index || Boolean(item?.selected);
+                    const isRegen = regeneratingIndex === index;
+                    const isWorking = status === "pending" || status === "rendering";
+                    const styleLabel =
+                      item?.style_label ||
+                      item?.template_label ||
+                      TEMPLATE_LABELS[item?.style ?? ""] ||
+                      (item?.style ? item.style.replace(/_/g, " ") : "Variation");
+                    const concept = item?.concept || item?.visual_mood || "Creative direction";
+                    const explanation =
+                      item?.explanation || [item?.composition, item?.typography].filter(Boolean).join(" · ");
+                    const score = item?.quality_score ?? item?.validation?.score ?? null;
+                    const measuredScore = typeof score === "number" ? Math.round(score) : null;
+                    const palette = item?.color_palette ?? [];
+                    const editOpen = editingVariation === index;
+                    const hasPreview =
+                      Boolean(item?.ad_url) && status !== "pending" && status !== "error";
+
+                    return (
+                      <article
+                        key={index}
+                        className={`flex min-w-0 flex-col overflow-hidden rounded-xl border transition ${
+                          isSelected
+                            ? "border-emerald-400/70 bg-emerald-400/[0.05] shadow-[0_0_0_1px_rgba(52,211,153,.18)]"
+                            : "border-slate-800 bg-slate-900/40"
+                        }`}
+                      >
+                        <div className="relative aspect-[4/5] w-full overflow-hidden border-b border-slate-800/80 bg-gradient-to-br from-slate-900/80 to-slate-950">
+                          {hasPreview && item?.ad_url ? (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectVariation(index)}
+                              disabled={regeneratingIndex !== null || busy || !item || item.status !== "done"}
+                              className={`${focusRing} group block h-full w-full cursor-pointer disabled:cursor-default`}
+                              aria-label={`Select ${styleLabel} variation ${index + 1}`}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={absoluteUrl(item.ad_url)}
+                                alt={`${styleLabel} ad variation ${index + 1}`}
+                                className="h-full w-full object-contain p-1.5 transition duration-300 group-hover:scale-[1.015]"
+                              />
+                              <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/45 via-transparent to-slate-950/15 opacity-0 transition group-hover:opacity-100" />
+                            </button>
+                          ) : isWorking ? (
+                            <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+                              <span className="h-9 w-9 animate-spin rounded-full border-2 border-emerald-400/25 border-t-emerald-400" />
+                              <p className="text-[11px] font-semibold text-emerald-200">
+                                {status === "rendering" ? "Rendering this direction…" : "Queued for rendering…"}
+                              </p>
+                              {item?.style_label && (
+                                <p className="text-[10px] text-slate-500">{item.style_label}</p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+                              <span className="flex h-9 w-9 items-center justify-center rounded-full border border-red-400/30 bg-red-500/10 text-sm font-bold text-red-300">
+                                !
+                              </span>
+                              <p className="text-[11px] font-semibold text-red-200">Variation failed</p>
+                              <p className="max-w-[220px] text-[10px] leading-relaxed text-slate-400">
+                                {item?.error || "No preview was produced."}
+                              </p>
+                            </div>
+                          )}
+
+                          {status === "done" && (
+                            <>
+                              <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-slate-950/80 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-200 backdrop-blur">
+                                V{index + 1} · {styleLabel}
+                              </span>
+                              <span
+                                className={`pointer-events-none absolute right-2 top-2 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider backdrop-blur ${
+                                  isSelected
+                                    ? "bg-emerald-400/95 text-slate-950"
+                                    : "bg-slate-950/75 text-slate-300"
+                                }`}
+                              >
+                                {isSelected ? "Selected" : "Ready"}
+                              </span>
+                            </>
+                          )}
+
+                          {(isRegen || (status === "rendering" && hasPreview)) && (
+                            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/75 px-4 text-center backdrop-blur-[1px]">
+                              <span className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-400/30 border-t-emerald-400" />
+                              <p className="text-[11px] font-semibold text-emerald-200">Regenerating variation…</p>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-1 flex-col gap-2 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-white">{styleLabel}</p>
+                              <p className="mt-0.5 text-[10px] font-medium uppercase tracking-[.12em] text-emerald-300/80">
+                                {concept}
+                              </p>
+                            </div>
+                            {palette.length > 0 && (
+                              <div className="flex shrink-0 -space-x-1">
+                                {palette.slice(0, 4).map((color, colorIndex) => (
+                                  <span
+                                    key={`${color}-${colorIndex}`}
+                                    title={color}
+                                    className="h-3.5 w-3.5 rounded-full border border-slate-950"
+                                    style={{ backgroundColor: paletteColor(color) }}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {explanation && (
+                            <p className="text-[10px] leading-relaxed text-slate-400">{explanation}</p>
+                          )}
+
+                          {status === "done" ? (
+                            <>
+                              <div className="space-y-1 rounded-lg border border-slate-800/80 bg-slate-950/40 p-2">
+                                <p className="line-clamp-2 text-[11px] font-semibold leading-snug text-slate-100">
+                                  {item?.headline || "No headline"}
+                                </p>
+                                {item?.supporting_text && (
+                                  <p className="line-clamp-1 text-[10px] text-slate-400">{item.supporting_text}</p>
+                                )}
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {item?.cta && (
+                                    <span className="rounded-full bg-emerald-400/10 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-200">
+                                      CTA · {item.cta}
+                                    </span>
+                                  )}
+                                  {item?.badge && (
+                                    <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300">
+                                      {item.badge}
+                                    </span>
+                                  )}
+                                  {item?.discount_badge && (
+                                    <span className="rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                                      {item.discount_badge}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold ${
+                                    item?.validation?.passed
+                                      ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+                                      : "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      item?.validation?.passed ? "bg-emerald-400" : "bg-amber-400"
+                                    }`}
+                                  />
+                                  Measured {measuredScore != null ? `${measuredScore}/100` : "pending"}
+                                </span>
+                                <span className="text-slate-500">Subjective · concept &amp; appeal</span>
+                              </div>
+                            </>
+                          ) : status === "error" ? (
+                            <p
+                              role="alert"
+                              className="rounded-lg border border-red-400/25 bg-red-500/10 px-2 py-1.5 text-[10px] leading-relaxed text-red-200"
+                            >
+                              {item?.error || "Variation failed."}
+                            </p>
+                          ) : null}
+
+                          {editOpen && item ? (
+                            <div className="mt-auto space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-2.5">
+                              <div>
+                                <label className="mb-1 block text-[9px] font-semibold uppercase tracking-[.12em] text-slate-400" htmlFor={`variation-style-${index}`}>
+                                  Style
+                                </label>
+                                <select
+                                  id={`variation-style-${index}`}
+                                  className={compactInputClass}
+                                  value={variationDraft.style}
+                                  disabled={isRegen}
+                                  onChange={(event) =>
+                                    setVariationDraft((previous) => ({ ...previous, style: event.target.value }))
+                                  }
+                                >
+                                  {VARIATION_STYLE_OPTIONS.map((option) => (
+                                    <option key={option.key} value={option.key}>
+                                      {option.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[9px] font-semibold uppercase tracking-[.12em] text-slate-400" htmlFor={`variation-headline-${index}`}>
+                                  Headline
+                                </label>
+                                <input
+                                  id={`variation-headline-${index}`}
+                                  className={compactInputClass}
+                                  value={variationDraft.headline}
+                                  disabled={isRegen}
+                                  onChange={(event) =>
+                                    setVariationDraft((previous) => ({ ...previous, headline: event.target.value }))
+                                  }
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[9px] font-semibold uppercase tracking-[.12em] text-slate-400" htmlFor={`variation-supporting-${index}`}>
+                                  Supporting line
+                                </label>
+                                <input
+                                  id={`variation-supporting-${index}`}
+                                  className={compactInputClass}
+                                  value={variationDraft.supporting_text}
+                                  disabled={isRegen}
+                                  onChange={(event) =>
+                                    setVariationDraft((previous) => ({
+                                      ...previous,
+                                      supporting_text: event.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="mb-1 block text-[9px] font-semibold uppercase tracking-[.12em] text-slate-400" htmlFor={`variation-cta-${index}`}>
+                                    CTA
+                                  </label>
+                                  <input
+                                    id={`variation-cta-${index}`}
+                                    className={compactInputClass}
+                                    value={variationDraft.cta}
+                                    disabled={isRegen}
+                                    onChange={(event) =>
+                                      setVariationDraft((previous) => ({ ...previous, cta: event.target.value }))
+                                    }
+                                  />
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[9px] font-semibold uppercase tracking-[.12em] text-slate-400" htmlFor={`variation-badge-${index}`}>
+                                    Badge
+                                  </label>
+                                  <input
+                                    id={`variation-badge-${index}`}
+                                    className={compactInputClass}
+                                    placeholder="Optional"
+                                    value={variationDraft.badge}
+                                    disabled={isRegen}
+                                    onChange={(event) =>
+                                      setVariationDraft((previous) => ({ ...previous, badge: event.target.value }))
+                                    }
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => regenerateVariation(index, variationDraft)}
+                                  disabled={regeneratingIndex !== null || busy}
+                                  className={`${focusRing} inline-flex items-center gap-1 rounded-lg bg-emerald-400 px-2.5 py-1.5 text-[10px] font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50`}
+                                >
+                                  <IconRefresh className="h-3 w-3" />
+                                  {isRegen ? "Regenerating…" : "Apply & regenerate"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingVariation(null)}
+                                  disabled={isRegen}
+                                  className={`${focusRing} rounded-lg border border-slate-700 bg-slate-800/60 px-2.5 py-1.5 text-[10px] font-semibold text-slate-300 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-50`}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              <p className="text-[9px] leading-relaxed text-slate-500">
+                                Regenerates only this variation; other art directions stay untouched.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
+                              {status === "done" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectVariation(index)}
+                                    disabled={isSelected || regeneratingIndex !== null || busy}
+                                    className={`${focusRing} inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                      isSelected
+                                        ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-200"
+                                        : "border-slate-700 bg-slate-800/60 text-slate-300 hover:border-emerald-400/40 hover:text-white"
+                                    }`}
+                                  >
+                                    {isSelected ? (
+                                      <>
+                                        <IconCheck className="h-3 w-3" />
+                                        Selected
+                                      </>
+                                    ) : (
+                                      "Select"
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => item && beginEditVariation(item)}
+                                    disabled={regeneratingIndex !== null || busy}
+                                    className={`${focusRing} inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/60 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:border-emerald-400/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-60`}
+                                  >
+                                    Edit
+                                  </button>
+                                  {(item?.exports ?? [])
+                                    .filter((entry) => entry.format === "png" || entry.format === "jpeg")
+                                    .map((entry) => {
+                                      const key = `var-${index}-${entry.format}`;
+                                      return (
+                                        <button
+                                          key={key}
+                                          type="button"
+                                          disabled={isDownloading || regeneratingIndex !== null || busy}
+                                          onClick={() =>
+                                            downloadExport(
+                                              entry.url,
+                                              `ad-bloom-${variationJob.variation_id}-v${index + 1}.${exportExtension(entry)}`,
+                                              key,
+                                            )
+                                          }
+                                          className={`${focusRing} inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/60 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:border-emerald-400/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-60`}
+                                        >
+                                          <IconDownload className="h-3 w-3" />
+                                          {downloadingKey === key ? "…" : entry.format.toUpperCase()}
+                                        </button>
+                                      );
+                                    })}
+                                </>
+                              )}
+                              {status === "error" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    regenerateVariation(index, {
+                                      style: item?.style || "premium_studio",
+                                      headline: item?.headline ?? "",
+                                      supporting_text: item?.supporting_text ?? "",
+                                      cta: item?.cta ?? "",
+                                      badge: item?.badge ?? "",
+                                    })
+                                  }
+                                  disabled={regeneratingIndex !== null || busy}
+                                  className={`${focusRing} inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1.5 text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-400/20 disabled:cursor-not-allowed disabled:opacity-60`}
+                                >
+                                  <IconRefresh className="h-3 w-3" />
+                                  Retry
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {result?.ai_warnings && result.ai_warnings.length > 0 && !aiWarningDismissed && (
               <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/[0.10] px-3.5 py-3 text-amber-50">
@@ -2055,7 +3192,7 @@ export default function Home() {
                     </h3>
                     <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-400 sm:text-[13px]">
                       Add a product photo, pick a style, then press{" "}
-                      <span className="font-semibold text-slate-200">Generate Ad</span> to compare the raw shot
+                      <span className="font-semibold text-slate-200">{generateLabel}</span> to compare the raw shot
                       with your finished creative.
                     </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-medium text-slate-400">
@@ -2595,7 +3732,7 @@ export default function Home() {
                 className={`${focusRing} relative flex flex-1 items-center justify-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-glow transition hover:brightness-110`}
               >
                 <IconSpark className="h-4 w-4" />
-                Generate Ad
+                {generateLabel}
               </button>
             )}
           </div>

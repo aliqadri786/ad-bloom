@@ -3,7 +3,21 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
+
+
+def _coerce_str_list(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        return [text]
+    if isinstance(value, (list, tuple)):
+        items = [str(item).strip() for item in value if str(item).strip()]
+        return items or None
+    return value
 
 
 class ProductAnalysis(BaseModel):
@@ -41,10 +55,25 @@ class ProductAnalysis(BaseModel):
         None, description="What the AI is uncertain about"
     )
 
-    @validator("main_colors", pre=True)
-    def normalize_colors(cls, v):
+    @field_validator(
+        "main_colors",
+        "materials",
+        "key_features",
+        "visible_text",
+        "distinctive_features",
+        "uncertainties",
+        mode="before",
+    )
+    @classmethod
+    def coerce_list_fields(cls, v: Any) -> Any:
+        return _coerce_str_list(v)
+
+    @field_validator("main_colors", mode="after")
+    @classmethod
+    def normalize_colors(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if isinstance(v, list):
-            return [c.lstrip("#") for c in v if c and isinstance(c, str)]
+            cleaned = [c.lstrip("#") for c in v if c and isinstance(c, str)]
+            return cleaned or None
         return v
 
 
@@ -89,6 +118,9 @@ class AdvertisingStrategy(BaseModel):
     recommended_formats: List[str] = Field(
         ..., description="e.g. ['instagram_square', 'instagram_portrait']"
     )
+    creative_variations: Optional[str] = Field(
+        None, description="Distinct visual directions for variation generation"
+    )
     product_preservation_requirements: str = Field(
         ..., description="Key points about preserving the original product"
     )
@@ -96,8 +128,14 @@ class AdvertisingStrategy(BaseModel):
         ..., description="What the AI is confident about and what remains uncertain"
     )
 
-    @validator("confidence_and_uncertainties", pre=True)
-    def normalize_confidence_and_uncertainties(cls, v):
+    @field_validator("recommended_formats", mode="before")
+    @classmethod
+    def coerce_formats(cls, v: Any) -> Any:
+        return _coerce_str_list(v)
+
+    @field_validator("confidence_and_uncertainties", mode="before")
+    @classmethod
+    def normalize_confidence_and_uncertainties(cls, v: Any) -> Any:
         if isinstance(v, (list, tuple)):
             return "; ".join(str(item).strip() for item in v if str(item).strip())
         return v
