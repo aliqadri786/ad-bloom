@@ -23,7 +23,6 @@ WORKDIR /code
 
 # --- Install Python dependencies with layer caching ---
 # Copy requirements first to leverage Docker build cache
-# requirements.txt is at the repo root (build context is backend/)
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
@@ -37,21 +36,9 @@ RUN mkdir -p /code/.u2net && \
 RUN mkdir -p /code/static/outputs
 
 # --- Copy project files ---
-# Backend source code (not the entire repo)
-# Paths are relative to the build context (backend/)
+# Backend source code (build context is backend/)
+# Copy the app package which includes all modules and the ai subpackage
 COPY app /code/app
-COPY ai /code/ai
-COPY compose.py /code/compose.py
-COPY cutout.py /code/cutout.py
-COPY identity.py /code/identity.py
-COPY imaging.py /code/imaging.py
-COPY llm.py /code/llm.py
-COPY offers.py /code/offers.py
-COPY preprocess.py /code/preprocess.py
-COPY studio_photo.py /code/studio_photo.py
-COPY templates.py /code/templates.py
-COPY validation.py /code/validation.py
-COPY main.py /code/main.py
 
 # --- Environment configuration ---
 # Honor Render's PORT environment variable (defaults to 7860)
@@ -64,4 +51,5 @@ EXPOSE 7860
 # Use port 7860 (Render provides this automatically)
 # Workers = 1 for single-process mode (simpler, lower memory on Render free tier)
 # The app.main:app is the FastAPI application entry point
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+# Working directory is /code, and app is a package under /code/
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1"]
