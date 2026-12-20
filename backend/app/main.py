@@ -429,6 +429,9 @@ def _cleanup_expired_jobs() -> None:
         ]
         for job_id in expired:
             JOBS.pop(job_id, None)
+        # Enforce maximum job count by removing oldest non-processing jobs
+        if len(JOBS) > MAX_JOBS:
+            _prune_finished_jobs(len(JOBS) - MAX_JOBS)
     with VARIATION_JOBS_LOCK:
         expired_variations = [
             variation_id
@@ -437,6 +440,13 @@ def _cleanup_expired_jobs() -> None:
         ]
         for variation_id in expired_variations:
             VARIATION_JOBS.pop(variation_id, None)
+        if len(VARIATION_JOBS) > MAX_VARIATION_JOBS:
+            # Remove oldest variation jobs
+            sorted_variations = sorted(
+                VARIATION_JOBS.items(), key=lambda item: item[1].get("created_at", 0),
+            )
+            for _, vid in sorted_variations[: len(VARIATION_JOBS) - MAX_VARIATION_JOBS]:
+                VARIATION_JOBS.pop(vid, None)
     for job_id in expired:
         for path in OUTPUT_DIR.glob(f"{job_id}*"):
             try:
