@@ -23,7 +23,8 @@ WORKDIR /code
 
 # --- Install Python dependencies with layer caching ---
 # Copy requirements first to leverage Docker build cache
-COPY backend/requirements.txt .
+# The requirements.txt is at the repo root level
+COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
@@ -36,8 +37,20 @@ RUN mkdir -p /code/.u2net && \
 RUN mkdir -p /code/static/outputs
 
 # --- Copy project files ---
-# Only copy the backend; the frontend is separate
-COPY backend/ /code/
+# Backend source code (not the entire repo)
+COPY backend/app /code/app
+COPY backend/ai /code/ai
+COPY backend/compose.py /code/compose.py
+COPY backend/cutout.py /code/cutout.py
+COPY backend/identity.py /code/identity.py
+COPY backend/imaging.py /code/imaging.py
+COPY backend/llm.py /code/llm.py
+COPY backend/offers.py /code/offers.py
+COPY backend/preprocess.py /code/preprocess.py
+COPY backend/studio_photo.py /code/studio_photo.py
+COPY backend/templates.py /code/templates.py
+COPY backend/validation.py /code/validation.py
+COPY backend/main.py /code/main.py
 
 # --- Environment configuration ---
 # Honor Render's PORT environment variable (defaults to 7860)
